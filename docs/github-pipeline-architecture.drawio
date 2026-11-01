@@ -1,6 +1,6 @@
 <mxfile host="Electron" version="29.6.1">
   <diagram name="Primary CodePipeline deployment" id="github-pipeline-architecture">
-    <mxGraphModel dx="2040" dy="980" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="2040" pageHeight="980" math="0" shadow="0">
+    <mxGraphModel dx="2040" dy="1120" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="2040" pageHeight="1120" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -14,16 +14,16 @@
           <mxGeometry as="geometry" x="30" y="105" width="1280" height="2" />
         </mxCell>
         <mxCell id="aws-cloud" value="AWS Cloud" style="fontFamily=Helvetica;html=1;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud;container=1;pointerEvents=0;collapsible=0;verticalAlign=top;align=left;spacingLeft=30;fontSize=14;fontStyle=1;fillColor=light-dark(#232F3E0D,#232F3E0D);fillStyle=auto;strokeColor=#232F3E;fontColor=light-dark(#232F3E,#F5F5F5);" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="250" y="140" width="1060" height="800" />
+          <mxGeometry as="geometry" x="250" y="140" width="1060" height="940" />
         </mxCell>
         <mxCell id="legend-bg" value="" style="fontFamily=Helvetica;html=1;rounded=1;arcSize=3;fillColor=light-dark(#EDF3FF,#305363);fillStyle=auto;strokeColor=#AABBD4;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="1350" y="30" width="650" height="930" />
+          <mxGeometry as="geometry" x="1350" y="30" width="650" height="1070" />
         </mxCell>
         <mxCell id="legend-title" value="How it works" style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=22;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1380" y="55" width="580" height="35" />
         </mxCell>
         <mxCell id="region-west" value="us-west-2 · CodePipeline orchestration" style="fontFamily=Helvetica;html=1;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_region;container=0;pointerEvents=0;collapsible=0;fillColor=light-dark(#0C7B7D0D,#0C7B7D0D);fillStyle=auto;strokeColor=#00A4A6;fontColor=#00A4A6;dashed=1;fontSize=14;fontStyle=1;align=left;verticalAlign=top;spacingLeft=30;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="280" y="210" width="1000" height="680" />
+          <mxGeometry as="geometry" x="280" y="210" width="1000" height="800" />
         </mxCell>
         <mxCell id="github" value="GitHub repository&lt;br&gt;main branch" style="fontFamily=Helvetica;html=1;rounded=1;whiteSpace=wrap;verticalAlign=top;spacingTop=8;fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;fillColor=light-dark(#F5F5F5,#29333F);fillStyle=auto;strokeColor=light-dark(#666666,#D4D4D4);fontColor=light-dark(#232F3E,#F5F5F5);" vertex="1" parent="1">
           <mxGeometry as="geometry" x="30" y="300" width="140" height="120" />
@@ -65,6 +65,12 @@
           <mxGeometry as="geometry" x="340" y="680" width="120" height="120" />
         </mxCell>
         <mxCell id="target" value="AWS Lambda&lt;div&gt;&lt;i&gt;Dashboard updater&lt;/i&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;sketch=0;outlineConnect=0;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;fillColor=#ED7100;strokeColor=#FFFFFF;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=10;fontStyle=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;labelWidth=116;whiteSpace=wrap;aspect=fixed;" vertex="1" parent="container-target">
+          <mxGeometry as="geometry" x="36" y="30" width="48" height="48" />
+        </mxCell>
+        <mxCell id="container-watchdog" value="Application" style="fontFamily=Helvetica;html=1;fillColor=light-dark(#FFF2E8,#29333F);fillStyle=auto;strokeColor=#ED7100;fontColor=#ED7100;rounded=1;arcSize=10;whiteSpace=wrap;verticalAlign=top;fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="340" y="860" width="120" height="120" />
+        </mxCell>
+        <mxCell id="watchdog" value="AWS Lambda&lt;div&gt;&lt;i&gt;Feed watchdog&lt;/i&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;sketch=0;outlineConnect=0;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;fillColor=#ED7100;strokeColor=#FFFFFF;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=10;fontStyle=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;labelWidth=116;whiteSpace=wrap;aspect=fixed;" vertex="1" parent="container-watchdog">
           <mxGeometry as="geometry" x="36" y="30" width="48" height="48" />
         </mxCell>
         <mxCell id="github-pipeline" edge="1" parent="1" source="github" target="pipeline" style="fontFamily=Helvetica;edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=light-dark(#545B64,#D4D4D4);exitX=1;exitY=0.45;entryX=0;entryY=0.5;">
@@ -114,8 +120,18 @@
         <mxCell id="updater-target-label" value="UpdateFunctionCode" style="fontFamily=Helvetica;edgeLabel;html=1;align=center;verticalAlign=middle;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=11;labelBackgroundColor=none;" vertex="1" connectable="0" parent="updater-target">
           <mxGeometry as="geometry" relative="1" x="0" y="16" />
         </mxCell>
+        <mxCell id="updater-watchdog" edge="1" parent="1" source="updater" target="watchdog" style="fontFamily=Helvetica;edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=light-dark(#545B64,#D4D4D4);exitX=0.5;exitY=1;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="700" y="914" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="updater-watchdog-label" value="UpdateFunctionCode · same ZIP" style="fontFamily=Helvetica;edgeLabel;html=1;align=center;verticalAlign=middle;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=11;labelBackgroundColor=none;" vertex="1" connectable="0" parent="updater-watchdog">
+          <mxGeometry as="geometry" relative="1" x="0.3" y="16" />
+        </mxCell>
         <mxCell id="pipeline-scope" value="Arrows show pipeline stage order and artifact flow.&lt;br&gt;CodePipeline starts the CloudFormation and updater actions." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="390" y="830" width="820" height="45" />
+          <mxGeometry as="geometry" x="760" y="880" width="480" height="60" />
         </mxCell>
         <mxCell id="github-note" value="This configuration watches&lt;br&gt;GitHub, not GitLab.&lt;br&gt;Private manual releases use&lt;br&gt;the alternative workflow." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="30" y="485" width="190" height="100" />
@@ -162,7 +178,7 @@
         <mxCell id="legend-badge-5" value="5" style="fontFamily=Helvetica;html=1;rounded=1;fillColor=#007CBD;strokeColor=default;strokeWidth=2;shadow=1;glass=0;fontColor=#FFFFFF;fontStyle=1;align=center;verticalAlign=middle;fontSize=22;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1380" y="620" width="40" height="38" />
         </mxCell>
-        <mxCell id="legend-copy-5" value="&lt;b&gt;Deliver application code&lt;/b&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;After the change set completes, CodePipeline invokes the helper Lambda at run order 3. It extracts the ZIP from BuildOutput.&lt;/span&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="legend-copy-5" value="&lt;b&gt;Deliver application code&lt;/b&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;After the change set completes, the UpdateLambdaFunction action invokes the helper Lambda at run order 3. It extracts the ZIP from BuildOutput.&lt;/span&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1432" y="620" width="538" height="90" />
         </mxCell>
         <mxCell id="step-6" value="6" style="fontFamily=Helvetica;html=1;rounded=1;fillColor=#007CBD;strokeColor=default;strokeWidth=2;shadow=1;glass=0;fontColor=#FFFFFF;fontStyle=1;align=center;verticalAlign=middle;fontSize=16;" vertex="1" parent="1">
@@ -171,11 +187,11 @@
         <mxCell id="legend-badge-6" value="6" style="fontFamily=Helvetica;html=1;rounded=1;fillColor=#007CBD;strokeColor=default;strokeWidth=2;shadow=1;glass=0;fontColor=#FFFFFF;fontStyle=1;align=center;verticalAlign=middle;fontSize=22;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1380" y="745" width="40" height="38" />
         </mxCell>
-        <mxCell id="legend-copy-6" value="&lt;b&gt;Resume scheduled collection&lt;/b&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;The helper updates the dashboard Lambda's code. EventBridge continues invoking the collector every five minutes.&lt;/span&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="legend-copy-6" value="&lt;b&gt;Update both functions&lt;/b&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;The helper updates the dashboard updater and the feed watchdog from the same package; each handler selects its module. EventBridge keeps both schedules running.&lt;/span&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1432" y="745" width="538" height="90" />
         </mxCell>
         <mxCell id="legend-scope" value="&lt;b&gt;Primary automated deployment workflow&lt;/b&gt;&lt;br&gt;A private GitLab push does not trigger this pipeline.&lt;br&gt;No GitHub personal access token is used by its source action." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="1380" y="875" width="580" height="80" />
+          <mxGeometry as="geometry" x="1380" y="1015" width="580" height="80" />
         </mxCell>
       </root>
     </mxGraphModel>
