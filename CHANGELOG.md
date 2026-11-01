@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/feed_watchdog_test.py` covering alert transitions, diagnosis mapping, and e-mail rendering.
 
 ### Documentation
+- Add the feed watchdog (EventBridge, Lambda, SSM, CloudWatch Logs, Bedrock, SES) to the application diagram and show the pipeline updating both Lambda functions from one package.
 - Remove committed AWS account identifiers and resolve account-specific deployment resources from CloudFormation or Lambda configuration.
 - Present GitHub-triggered CodePipeline as the primary deployment workflow, with private GitLab/AWS releases documented as an alternative.
 - Rewrite the README around the current 3D dashboard, data semantics, local development, and deployment workflow; remove obsolete setup guidance and unsupported cost estimates.

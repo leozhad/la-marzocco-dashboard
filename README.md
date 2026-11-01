@@ -42,7 +42,7 @@ The classic Linea Mini paddle moves **right (OFF) → left (BREW)** around a cen
 
 ## Architecture
 
-![Scheduled collection and browser delivery for the La Marzocco dashboard](generated-diagrams/application-architecture.png)
+![Scheduled collection, browser delivery, and feed-watchdog alerting for the La Marzocco dashboard](generated-diagrams/application-architecture.png)
 
 [Editable draw.io source](docs/application-architecture.drawio) · [Diagram previews and regeneration](docs/diagrams.md)
 
@@ -51,7 +51,7 @@ The classic Linea Mini paddle moves **right (OFF) → left (BREW)** around a cen
 3. The pinned `pylamarzocco==2.4.3` client collects dashboard, settings, schedule, and statistics. A small adapter preserves shot weights, temperature targets, and daily flush counts omitted by its typed statistics models.
 4. Lambda renders the Jinja page shell and publishes a static frontend to S3. CloudFront serves it over HTTPS using an ACM certificate in `us-east-1`; Route 53 provides the domain alias. Collection and storage run in `us-west-2`.
 5. The browser renders the vendored Three.js model, shot replay, and charts locally. `/data.json` is a generated snapshot, not a request-time machine API.
-6. A second Lambda, the **feed watchdog** (`src/feed_watchdog.py`), runs every 15 minutes, reads the published `/data.json`, and e-mails the owner through SES when the snapshot is more than 30 minutes old and again when it resumes. It watches the published artifact, so it catches collector exceptions, a disabled schedule, publication faults, and stale CloudFront objects alike.
+6. A second Lambda, the **feed watchdog** (`src/feed_watchdog.py`, function `la-marzocco-dashboard-feed-watchdog`), runs every 15 minutes from its own EventBridge rule, reads the published `/data.json` through CloudFront, keeps alert state in one SSM parameter, reads the collector's CloudWatch Logs log group to diagnose failures (with an optional Amazon Bedrock explanation), and e-mails the owner through SES when the snapshot is more than 30 minutes old and again when it resumes. It watches the published artifact, so it catches collector exceptions, a disabled schedule, publication faults, and stale CloudFront objects alike.
 
 ### Feed watchdog
 

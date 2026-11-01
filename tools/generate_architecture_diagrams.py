@@ -19,6 +19,9 @@ COLORS = {
     "security": ("#FFEBEE", "#DD344C"),
     "developer": ("#EDE7F6", "#8C4FFF"),
     "management": ("#F5E6F7", "#C925D1"),
+    "ai": ("#E0F2F1", "#01A88D"),
+    "business": ("#FFEBEE", "#DD344C"),
+    "general": ("#F5F5F5", "#666666"),
 }
 
 
@@ -146,8 +149,8 @@ class Diagram:
 
 def application():
     d = Diagram("application-architecture", "La Marzocco dashboard",
-                "Scheduled cloud snapshots · static delivery · interactive 3D in the browser", 1140)
-    d.region("region-west", "us-west-2 · collection and storage", 280, 600, 1000, 490)
+                "Scheduled cloud snapshots · static delivery · interactive 3D in the browser · feed watchdog", 1760)
+    d.region("region-west", "us-west-2 · collection, storage, and feed watchdog", 280, 600, 1000, 1110)
     d.actor("browser", "Web browser", "users", 30, 400)
     d.actor("lm-cloud", "La Marzocco<br>Cloud API", "internet", 30, 880)
     d.text("machine-note", "Linea Mini + ESP32 gateway<br>and Connected Scale<br><br>"
@@ -179,6 +182,25 @@ def application():
            "Site objects: index.html, data.json, assets/&lt;hash&gt;/*.<br>"
            "Collection errors leave the last published snapshot available.",
            870, 875, 370, 120)
+    d.actor("owner", "Owner<br>e-mail inbox", "user", 30, 1500)
+    d.service("watch-schedule", "Schedule", "Amazon EventBridge", "Every 15 minutes", "eventbridge", "integration", 320, 1300)
+    d.service("watchdog", "Monitoring", "AWS Lambda", "Feed watchdog", "lambda", "compute", 620, 1300)
+    d.service("logs", "Diagnosis", "CloudWatch Logs", "Collector log group", "cloudwatch_2", "general", 920, 1300)
+    d.service("ses", "Alerts", "Amazon SES", "Owner e-mail", "simple_email_service", "business", 320, 1500)
+    d.service("bedrock", "Optional AI", "Amazon Bedrock", "Claude Haiku", "bedrock", "ai", 620, 1500)
+    d.service("state", "Alert state", "SSM Parameter Store", "One parameter", "systems_manager", "management", 920, 1500)
+    d.edge("watch-invoke", "watch-schedule", "watchdog", "invoke")
+    d.edge("watch-feed", "watchdog", "cdn", "GET /data.json", (.5, 0, .25, 1),
+           [(680, 1260), (595, 1260), (595, 560), (668, 560)], label_pos=-.35, label_offset=-50)
+    d.edge("watch-logs", "watchdog", "logs", "collector errors")
+    d.edge("watch-bedrock", "watchdog", "bedrock", "explain unknown error", (.5, 1, .5, 0), label_offset=70)
+    d.edge("watch-state", "watchdog", "state", "read / write state", (1, .9, .5, 0),
+           [(880, 1371), (880, 1450), (980, 1450)], label_pos=.6)
+    d.edge("watch-ses", "watchdog", "ses", "send alert", (0, .9, .5, 0),
+           [(480, 1371), (480, 1450), (380, 1450)], label_pos=.6)
+    d.edge("ses-owner", "ses", "owner", "alert e-mail", (0, .5, 1, .45))
+    d.text("watch-note", "Alerts after 30 minutes without a fresh snapshot,<br>"
+           "reminds every 24 hours, and reports recovery.", 870, 1640, 400, 50)
     steps = [
         ("Collect on a schedule", "EventBridge invokes the Python 3.12 collector every five minutes.", 470, 675),
         ("Authenticate the collector", "Lambda reads the cloud login from Secrets Manager and reuses the installation key stored in S3.", 735, 812),
@@ -188,9 +210,14 @@ def application():
         ("Provide HTTPS", "CloudFront uses an ACM certificate issued in us-east-1. The collection workload runs in us-west-2.", 1055, 345),
         ("Read and explore", "CloudFront serves the S3 content. The browser polls JSON every minute while visible; replay and 3D controls run locally.", 205, 415),
         ("Refresh changed content", "Lambda invalidates /, /index.html and /data.json as needed. Timestamp-only changes do not trigger invalidations.", 735, 550),
+        ("Run the feed watchdog", "A second EventBridge rule invokes the la-marzocco-dashboard-feed-watchdog Lambda every 15 minutes.", 470, 1318),
+        ("Check the published feed", "The watchdog fetches /data.json through CloudFront, the same path a browser uses, and checks the snapshot age.", 603, 1150),
+        ("Diagnose a stall", "It reads the newest collector failure from CloudWatch Logs. Unrecognized errors can be explained by Amazon Bedrock (Claude Haiku).", 850, 1305),
+        ("Track alert state", "One SSM Parameter Store parameter records whether the feed is stalled and when the last e-mail went out.", 890, 1458),
+        ("E-mail the owner", "Amazon SES sends the stopped, daily reminder, and resumed messages with the cause and the fix.", 225, 1520),
     ]
     for n, (title, desc, x, y) in enumerate(steps, 1):
-        d.step(n, title, desc, x, y, 115 + (n - 1) * 117)
+        d.step(n, title, desc, x, y, 115 + (n - 1) * 125)
     d.save()
 
 
@@ -238,8 +265,8 @@ def release():
 
 def github_pipeline():
     d = Diagram("github-pipeline-architecture", "Primary CodePipeline deployment",
-                "GitHub source · tested builds · CloudFormation changes · Lambda code delivery", 980)
-    d.region("region-west", "us-west-2 · CodePipeline orchestration", 280, 210, 1000, 680)
+                "GitHub source · tested builds · CloudFormation changes · Lambda code delivery", 1120)
+    d.region("region-west", "us-west-2 · CodePipeline orchestration", 280, 210, 1000, 800)
     d.actor("github", "GitHub repository<br>main branch", "internet", 30, 300)
     d.service("pipeline", "Orchestration", "AWS CodePipeline", "Source → build", "codepipeline", "developer", 340, 300)
     d.service("build", "Build + test", "AWS CodeBuild", "buildspec.yml", "codebuild", "developer", 640, 300)
@@ -247,6 +274,7 @@ def github_pipeline():
     d.service("stack", "Infrastructure", "AWS CloudFormation", "App change set", "cloudformation", "management", 940, 680)
     d.service("updater", "Code delivery", "AWS Lambda", "Pipeline updater", "lambda", "compute", 640, 680)
     d.service("target", "Application", "AWS Lambda", "Dashboard updater", "lambda", "compute", 340, 680)
+    d.service("watchdog", "Application", "AWS Lambda", "Feed watchdog", "lambda", "compute", 340, 860)
     d.edge("github-pipeline", "github", "pipeline", "CodeConnections", (1, .45, 0, .5))
     d.edge("pipeline-build", "pipeline", "build", "Build stage")
     d.edge("build-artifacts", "build", "artifacts", "BuildOutput")
@@ -255,8 +283,10 @@ def github_pipeline():
     d.edge("artifacts-updater", "artifacts", "updater", "read packaged ZIP", (.2, 1, .5, 0),
            [(966, 550), (700, 550)])
     d.edge("updater-target", "updater", "target", "UpdateFunctionCode", (0, .5, 1, .5))
+    d.edge("updater-watchdog", "updater", "watchdog", "UpdateFunctionCode · same ZIP", (.5, 1, 1, .5),
+           [(700, 914)], label_pos=.3)
     d.text("pipeline-scope", "Arrows show pipeline stage order and artifact flow.<br>"
-           "CodePipeline starts the CloudFormation and updater actions.", 390, 830, 820, 45)
+           "CodePipeline starts the CloudFormation and updater actions.", 760, 880, 480, 60)
     d.text("github-note", "This configuration watches<br>GitHub, not GitLab.<br>"
            "Private manual releases use<br>the alternative workflow.", 30, 485, 190, 100)
     steps = [
@@ -264,15 +294,15 @@ def github_pipeline():
         ("Build the source artifact", "CodePipeline starts the same CodeBuild project used by private releases. This path uses its default CODEPIPELINE source.", 490, 260),
         ("Store build artifacts", "The default buildspec exports the build tree, including cloudformation/main.yaml and the Lambda deployment ZIP.", 790, 260),
         ("Apply infrastructure changes", "Deploy run orders 1 and 2 create and execute the application CloudFormation change set.", 1070, 495),
-        ("Deliver application code", "After the change set completes, CodePipeline invokes the helper Lambda at run order 3. It extracts the ZIP from BuildOutput.", 790, 685),
-        ("Resume scheduled collection", "The helper updates the dashboard Lambda's code. EventBridge continues invoking the collector every five minutes.", 490, 685),
+        ("Deliver application code", "After the change set completes, the UpdateLambdaFunction action invokes the helper Lambda at run order 3. It extracts the ZIP from BuildOutput.", 790, 685),
+        ("Update both functions", "The helper updates the dashboard updater and the feed watchdog from the same package; each handler selects its module. EventBridge keeps both schedules running.", 490, 685),
     ]
     for n, (title, desc, x, y) in enumerate(steps, 1):
         d.step(n, title, desc, x, y, 120 + (n - 1) * 125)
     d.text("legend-scope", "<b>Primary automated deployment workflow</b><br>"
            "A private GitLab push does not trigger this pipeline.<br>"
            "No GitHub personal access token is used by its source action.",
-           1380, 875, 580, 80)
+           1380, 1015, 580, 80)
     d.save()
 
 
