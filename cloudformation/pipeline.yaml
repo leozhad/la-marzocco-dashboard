@@ -371,13 +371,18 @@ Resources:
                               with open(lambda_package_path, 'rb') as lambda_zip:
                                   lambda_zip_content = lambda_zip.read()
                               
-                              # Update the Lambda function with the deployment package
-                              response = lambda_client.update_function_code(
-                                  FunctionName='la-marzocco-dashboard-updater',
-                                  ZipFile=lambda_zip_content
-                              )
-                              
-                              print(f"Lambda function updated successfully. New CodeSha256: {response.get('CodeSha256', 'Unknown')}")
+                              # One package serves every function in the application stack;
+                              # each function's Handler selects its module.
+                              for function_name in ('la-marzocco-dashboard-updater',
+                                                    'la-marzocco-dashboard-feed-watchdog'):
+                                  try:
+                                      response = lambda_client.update_function_code(
+                                          FunctionName=function_name,
+                                          ZipFile=lambda_zip_content
+                                      )
+                                      print(f"{function_name} updated. New CodeSha256: {response.get('CodeSha256', 'Unknown')}")
+                                  except lambda_client.exceptions.ResourceNotFoundException:
+                                      print(f"{function_name} not found in this stack yet; skipping")
                           else:
                               # List available files for debugging
                               available_files = []

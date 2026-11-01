@@ -18,7 +18,7 @@ phases:
     commands:
       - echo "Building Lambda deployment package..."
       - mkdir -p lambda-package
-      - cp src/lambda_function.py lambda-package/
+      - cp src/lambda_function.py src/feed_watchdog.py src/watchdog_email.py lambda-package/
       - cp -R web lambda-package/web
       - cd lambda-package
       - pip install -r ../requirements.txt -t .

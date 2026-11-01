@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Feed watchdog Lambda (`src/feed_watchdog.py`, `src/watchdog_email.py`): polls the published `/data.json` every 15 minutes and e-mails the owner via SES when the snapshot stalls for 30 minutes, reminds daily, and reports recovery. Alerts diagnose the collector log (known La Marzocco cloud errors, disabled schedule, publication faults) and fall back to a Bedrock explanation for unrecognised errors. House-styled HTML plus plain text; `{"test": "stale"}` sends a labelled sample.
+- CloudFormation parameters `AlertRecipient`, `AlertSender`, `AlertSenderDomain`, `WatchdogExplainModelId`; watchdog role, log group, schedule, and output in `cloudformation/main.yaml`.
+- Pipeline code-update step now refreshes every application function from the single deployment package.
+- `tests/feed_watchdog_test.py` covering alert transitions, diagnosis mapping, and e-mail rendering.
+
 ### Documentation
 - Remove committed AWS account identifiers and resolve account-specific deployment resources from CloudFormation or Lambda configuration.
 - Present GitHub-triggered CodePipeline as the primary deployment workflow, with private GitLab/AWS releases documented as an alternative.

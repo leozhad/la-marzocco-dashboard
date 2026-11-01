@@ -51,6 +51,23 @@ The classic Linea Mini paddle moves **right (OFF) → left (BREW)** around a cen
 3. The pinned `pylamarzocco==2.4.3` client collects dashboard, settings, schedule, and statistics. A small adapter preserves shot weights, temperature targets, and daily flush counts omitted by its typed statistics models.
 4. Lambda renders the Jinja page shell and publishes a static frontend to S3. CloudFront serves it over HTTPS using an ACM certificate in `us-east-1`; Route 53 provides the domain alias. Collection and storage run in `us-west-2`.
 5. The browser renders the vendored Three.js model, shot replay, and charts locally. `/data.json` is a generated snapshot, not a request-time machine API.
+6. A second Lambda, the **feed watchdog** (`src/feed_watchdog.py`), runs every 15 minutes, reads the published `/data.json`, and e-mails the owner through SES when the snapshot is more than 30 minutes old and again when it resumes. It watches the published artifact, so it catches collector exceptions, a disabled schedule, publication faults, and stale CloudFront objects alike.
+
+### Feed watchdog
+
+The watchdog keeps one state record in SSM Parameter Store (`/la-marzocco-dashboard/feed-watchdog/state`) so a stall produces one "readings stopped" e-mail, a reminder every 24 hours while it lasts, and one "readings resumed" e-mail afterwards. Each alert inspects the collector log for the newest `Dashboard update failed` message and turns it into a cause and a fix:
+
+| Collector error | Cause shown | Fix shown |
+| --- | --- | --- |
+| `USER_MUST_ACCEPT_POLICY` (HTTP 403) | La Marzocco published new terms | Accept them in the La Marzocco Home app |
+| HTTP 401 | Cloud login rejected | Update the Secrets Manager secret, clear the cached installation key |
+| HTTP 429 / 5xx | Cloud rate limit or outage | Wait; nothing to fix locally |
+| `Task timed out`, `AccessDenied`, `No machines found` | Mapped individually | See `KNOWN_CAUSES` in `src/feed_watchdog.py` |
+| No collector invocations | Schedule or Lambda disabled | Check the EventBridge rule |
+| Fetch of `/data.json` fails | Site not answering | Check CloudFront and the bucket |
+| Anything else | Explained by Bedrock (`WatchdogExplainModelId`, Claude Haiku) from the error text; the raw error is always included | |
+
+The e-mail is HTML plus plain text in the dashboard's own palette (`src/watchdog_email.py`). `aws lambda invoke --function-name la-marzocco-dashboard-feed-watchdog --payload '{"test":"stale"}'` sends a labelled sample without changing state; add `"simulate_error": "<text>"` to exercise the diagnosis for an arbitrary error. Sending requires the `AlertSenderDomain` to be a verified SES identity in the stack's region (see the release guide); SES sandbox accounts must also verify the recipient.
 
 ### Publication and caching
 
@@ -100,6 +117,7 @@ For visual changes, check desktop and mobile layouts, tab switching, paddle/play
 | Path | Responsibility |
 | --- | --- |
 | `src/lambda_function.py` | Cloud collection, statistics adapter, rendering, S3 publication, invalidation |
+| `src/feed_watchdog.py`, `src/watchdog_email.py` | Snapshot freshness checks, alert state, error diagnosis, and the alert e-mail |
 | `web/index.html` | Jinja page shell and embedded initial snapshot |
 | `web/dashboard.js`, `web/dashboard.css` | Tabs, telemetry, brew log, refresh behavior, responsive layout |
 | `web/machine.js`, `web/machine-setup.mjs` | Procedural 3D model, owner-confirmed accessories, materials, cameras, cutaway/exploded views |
@@ -174,7 +192,8 @@ aws --profile leo --region us-west-2 codebuild list-builds-for-project \
 
 | Symptom | Check |
 | --- | --- |
-| Old readings, but page loads | Inspect `data.json`'s `timestamp`, the enabled EventBridge rule, and collector logs. A collection error leaves old data available. |
+| Old readings, but page loads | The watchdog e-mail names the cause. Otherwise inspect `data.json`'s `timestamp`, the enabled EventBridge rule, and collector logs. A collection error leaves old data available. |
+| No watchdog e-mail during a stall | Check `/aws/lambda/la-marzocco-dashboard-feed-watchdog` logs, the SES identity for the sender domain, and the SSM state parameter. |
 | Missing or broken 3D model | Confirm the Lambda ZIP includes `web/`, the referenced `assets/<hash>/` files exist, and the browser console has no module-load errors. |
 | Cloud authentication fails | Check Secrets Manager configuration and cloud-account machine registration. The collector persists its installation key in S3. |
 | Wrong ratio | Edit the dry-dose recipe or per-shot override in Brew log. Scale connection does not provide dry coffee dose. |
