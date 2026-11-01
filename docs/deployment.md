@@ -8,7 +8,9 @@ The primary deployment pipeline `la-marzocco-deployment-pipeline-pipeline` is de
 
 1. **Source:** GitHub `leozhad/la-marzocco-dashboard`, branch `main`, via `CodeStarSourceConnection` / CodeConnections. This action uses an authorized connection, not a GitHub PAT.
 2. **Build:** CodeBuild reads the committed root `buildspec.yml`. Its default artifact export contains the source tree, CloudFormation template, and deployment ZIP.
-3. **Deploy:** CloudFormation creates and executes the application change set at run orders 1 and 2. At run order 3, `la-marzocco-deployment-pipeline-update-lambda` extracts the build's Lambda ZIP and updates `la-marzocco-dashboard-updater`.
+3. **Deploy:** CloudFormation creates and executes the application change set at run orders 1 and 2. At run order 3, `la-marzocco-deployment-pipeline-update-lambda` extracts the build's Lambda ZIP and updates both `la-marzocco-dashboard-updater` and `la-marzocco-dashboard-feed-watchdog`; one package serves both functions and each function's handler selects its module.
+
+**SES prerequisite for the feed watchdog.** The watchdog sends from the `AlertSender` address, so the `AlertSenderDomain` (default `leozh.net`) must be a verified SES identity in the application's region before the first alert. The stack does not create it: verify the domain once with `aws sesv2 create-email-identity --email-identity <domain>`, publish the three returned DKIM CNAMEs in Route 53, and add `include:amazonses.com` to the domain's SPF record. While the SES account is in the sandbox, the `AlertRecipient` must also be a verified identity.
 
 Push the tested, reviewed commit to GitHub `main`, monitor the pipeline execution, and verify the public snapshot after collection. This path watches GitHub; it does not consume private GitLab pushes. Scheduled EventBridge collection continues independently of either release path. Pipeline/stack update timestamps also do not describe the latest direct Lambda code release.
 

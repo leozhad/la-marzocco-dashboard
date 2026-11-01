@@ -22,6 +22,26 @@ Parameters:
       - staging
       - production
   
+  AlertRecipient:
+    Type: String
+    Default: leozh@leozh.net
+    Description: Mailbox that receives feed-watchdog alerts
+
+  AlertSender:
+    Type: String
+    Default: Espresso Replicator <espresso@leozh.net>
+    Description: From header for watchdog e-mail; its domain must be a verified SES identity in this region
+
+  AlertSenderDomain:
+    Type: String
+    Default: leozh.net
+    Description: Verified SES domain identity the watchdog may send from (prerequisite, not created here)
+
+  WatchdogExplainModelId:
+    Type: String
+    Default: us.anthropic.claude-haiku-4-5-20251001-v1:0
+    Description: Bedrock model that explains unrecognised collector errors; empty disables the call
+
   LaMarzoccoSecretName:
     Type: String
     Description: Name of the Secrets Manager secret containing La Marzocco credentials
@@ -583,6 +603,124 @@ Resources:
       Principal: events.amazonaws.com
       SourceArn: !GetAtt DashboardScheduleRule.Arn
 
+  # ---------------------------------------------------------------------------
+  # Feed watchdog: polls the published /data.json and e-mails when it stalls
+  # ---------------------------------------------------------------------------
+  WatchdogExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-feed-watchdog-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: FeedWatchdogPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                Resource:
+                  - !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${AlertSenderDomain}'
+                  - !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${AlertRecipient}'
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/feed-watchdog/state'
+              - Effect: Allow
+                Action:
+                  - logs:FilterLogEvents
+                Resource: !Sub '${LambdaLogGroup.Arn}:*'
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource:
+                  - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*'
+                  - 'arn:aws:bedrock:*::foundation-model/anthropic.*'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: cloudformation
+
+  WatchdogLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ProjectName}-feed-watchdog'
+      RetentionInDays: 30
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: cloudformation
+
+  FeedWatchdogFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: WatchdogLogGroup
+    Properties:
+      FunctionName: !Sub '${ProjectName}-feed-watchdog'
+      Description: E-mails the owner when the published machine snapshot stops refreshing
+      Runtime: python3.12
+      Handler: feed_watchdog.handler
+      Role: !GetAtt WatchdogExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Code:
+        ZipFile: |
+          # Placeholder code - replaced by the pipeline's UpdateLambdaFunction step
+          def handler(event, context):
+              return {'statusCode': 200, 'body': 'Placeholder function - deploy with actual code'}
+      Environment:
+        Variables:
+          FEED_URL: !Sub 'https://${DomainName}/data.json'
+          STALE_AFTER_MINUTES: '30'
+          REMIND_EVERY_HOURS: '24'
+          STATE_PARAMETER: !Sub '/${ProjectName}/feed-watchdog/state'
+          ALERT_SENDER: !Ref AlertSender
+          ALERT_RECIPIENT: !Ref AlertRecipient
+          COLLECTOR_LOG_GROUP: !Ref LambdaLogGroup
+          COLLECTOR_RULE_NAME: !Ref DashboardScheduleRule
+          EXPLAIN_MODEL_ID: !Ref WatchdogExplainModelId
+          DISPLAY_TZ: America/Los_Angeles
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: cloudformation
+
+  WatchdogScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub '${ProjectName}-feed-watchdog-schedule'
+      Description: Check the published snapshot's freshness every 15 minutes
+      ScheduleExpression: 'rate(15 minutes)'
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt FeedWatchdogFunction.Arn
+          Id: FeedWatchdogTarget
+
+  WatchdogInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FeedWatchdogFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt WatchdogScheduleRule.Arn
+
 Outputs:
   DashboardURL:
     Description: URL of the dashboard
@@ -625,6 +763,12 @@ Outputs:
     Value: !Ref LaMarzoccoSecretName
     Export:
       Name: !Sub '${AWS::StackName}-SecretsManagerSecretName'
+
+  FeedWatchdogFunctionName:
+    Description: Name of the feed-watchdog Lambda function
+    Value: !Ref FeedWatchdogFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-FeedWatchdogFunctionName'
 
   EventBridgeRuleName:
     Description: Name of the EventBridge rule

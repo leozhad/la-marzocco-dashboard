@@ -29,6 +29,16 @@ This document contains the actual deployed resource identifiers for quick refere
 - **Last Modified**: September 16, 2025
 - **Log Group**: `/aws/lambda/la-marzocco-dashboard-updater`
 
+#### Feed Watchdog Function
+- **Name**: `la-marzocco-dashboard-feed-watchdog`
+- **Handler**: `feed_watchdog.handler` (same deployment ZIP as the updater)
+- **Runtime**: Python 3.12, 256 MB, 60 s
+- **Schedule**: EventBridge rule `la-marzocco-dashboard-feed-watchdog-schedule`, `rate(15 minutes)`
+- **State**: SSM parameter `/la-marzocco-dashboard/feed-watchdog/state`
+- **E-mail**: SES v2, sender/recipient from stack parameters `AlertSender` / `AlertRecipient`; sender domain `AlertSenderDomain` must be a verified identity
+- **Log Group**: `/aws/lambda/la-marzocco-dashboard-feed-watchdog`
+- **Sample alert**: `aws lambda invoke --function-name la-marzocco-dashboard-feed-watchdog --cli-binary-format raw-in-base64-out --payload '{"test":"stale"}' /dev/stdout`
+
 #### Supporting Lambda Functions
 - `la-marzocco-dashboard-certificate-manager` - ACM certificate management
 - `la-marzocco-dashboard-hosted-zone-lookup` - Route53 zone lookup
