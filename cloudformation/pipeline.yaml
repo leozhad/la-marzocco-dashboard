@@ -27,7 +27,9 @@ Resources:
   GitHubConnection:
     Type: AWS::CodeStarConnections::Connection
     Properties:
-      ConnectionName: la-marzocco-github
+      # Renamed from la-marzocco-github to force replacement after the
+      # original connection went to ERROR (GitHub authorization revoked).
+      ConnectionName: la-marzocco-github-v2
       ProviderType: GitHub
       Tags:
         - Key: Project
