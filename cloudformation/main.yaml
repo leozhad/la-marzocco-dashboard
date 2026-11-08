@@ -145,6 +145,15 @@ Resources:
             Condition:
               StringEquals:
                 'AWS:SourceArn': !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}'
+          # Publisher state (.cache/) holds the La Marzocco installation key and
+          # publish hashes. Only the collector Lambda reads it, through its IAM
+          # role; CloudFront must never serve it.
+          - Sid: DenyCloudFrontPublisherState
+            Effect: Deny
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${DashboardBucket.Arn}/.cache/*'
 
   # Look up existing Route53 hosted zone (no creation, only lookup)
   HostedZoneLookup:
