@@ -18,7 +18,7 @@ phases:
     commands:
       - echo "Building Lambda deployment package..."
       - mkdir -p lambda-package
-      - cp src/lambda_function.py lambda-package/
+      - cp src/lambda_function.py src/feed_watchdog.py src/watchdog_email.py lambda-package/
       # advisor.py is imported by the collector to compute the grind suggestion.
       - cp src/advisor.py lambda-package/
       - cp src/grinder_feed.py lambda-package/

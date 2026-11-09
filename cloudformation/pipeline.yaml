@@ -22,21 +22,14 @@ Parameters:
     Description: Domain name for the dashboard
     Default: espresso.leozh.net
 
-  ExistingGitHubConnectionArn:
-    Type: String
-    Default: ''
-    Description: Optional already-authorized GitHub connection ARN; preserve this value on subsequent stack updates
-    AllowedPattern: '^$|^arn:aws[a-z-]*:(codeconnections|codestar-connections):[a-z0-9-]+:[0-9]{12}:connection/[a-zA-Z0-9-]+$'
-
-Conditions:
-  UseExistingGitHubConnection: !Not [!Equals [!Ref ExistingGitHubConnectionArn, '']]
-
 Resources:
   # CodeStar Connection for GitHub
   GitHubConnection:
     Type: AWS::CodeStarConnections::Connection
     Properties:
-      ConnectionName: la-marzocco-github
+      # Renamed from la-marzocco-github to force replacement after the
+      # original connection went to ERROR (GitHub authorization revoked).
+      ConnectionName: la-marzocco-github-v2
       ProviderType: GitHub
       Tags:
         - Key: Project
@@ -166,6 +159,9 @@ Resources:
                   - iam:PutRolePolicy
                   - iam:DeleteRolePolicy
                   - iam:GetRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:ListRoleTags
                   - iam:CreateInstanceProfile
                   - iam:DeleteInstanceProfile
                   - iam:AddRoleToInstanceProfile
@@ -229,8 +225,7 @@ Resources:
               - Effect: Allow
                 Action:
                   - codestar-connections:UseConnection
-                  - codeconnections:UseConnection
-                Resource: !If [UseExistingGitHubConnection, !Ref ExistingGitHubConnectionArn, !Ref GitHubConnection]
+                Resource: !Ref GitHubConnection
               - Effect: Allow
                 Action:
                   - lambda:InvokeFunction
@@ -241,20 +236,10 @@ Resources:
     Type: AWS::CodePipeline::Pipeline
     Properties:
       Name: !Sub '${AWS::StackName}-pipeline'
-      PipelineType: V2
-      ExecutionMode: SUPERSEDED
       RoleArn: !GetAtt CodePipelineServiceRole.Arn
       ArtifactStore:
         Type: S3
         Location: !Ref ArtifactsBucket
-      Triggers:
-        - ProviderType: CodeStarSourceConnection
-          GitConfiguration:
-            SourceActionName: SourceAction
-            Push:
-              - Branches:
-                  Includes:
-                    - !Ref GitHubBranch
       Stages:
         - Name: Source
           Actions:
@@ -265,7 +250,7 @@ Resources:
                 Provider: CodeStarSourceConnection
                 Version: '1'
               Configuration:
-                ConnectionArn: !If [UseExistingGitHubConnection, !Ref ExistingGitHubConnectionArn, !Ref GitHubConnection]
+                ConnectionArn: !Ref GitHubConnection
                 FullRepositoryId: !Sub '${GitHubOwner}/${GitHubRepo}'
                 BranchName: !Ref GitHubBranch
                 OutputArtifactFormat: CODE_ZIP
@@ -391,13 +376,18 @@ Resources:
                               with open(lambda_package_path, 'rb') as lambda_zip:
                                   lambda_zip_content = lambda_zip.read()
                               
-                              # Update the Lambda function with the deployment package
-                              response = lambda_client.update_function_code(
-                                  FunctionName='la-marzocco-dashboard-updater',
-                                  ZipFile=lambda_zip_content
-                              )
-                              
-                              print(f"Lambda function updated successfully. New CodeSha256: {response.get('CodeSha256', 'Unknown')}")
+                              # One package serves every function in the application stack;
+                              # each function's Handler selects its module.
+                              for function_name in ('la-marzocco-dashboard-updater',
+                                                    'la-marzocco-dashboard-feed-watchdog'):
+                                  try:
+                                      response = lambda_client.update_function_code(
+                                          FunctionName=function_name,
+                                          ZipFile=lambda_zip_content
+                                      )
+                                      print(f"{function_name} updated. New CodeSha256: {response.get('CodeSha256', 'Unknown')}")
+                                  except lambda_client.exceptions.ResourceNotFoundException:
+                                      print(f"{function_name} not found in this stack yet; skipping")
                               
                               # The espresso log write API is a separate function with
                               # its own package. It is optional: a pipeline running
@@ -481,10 +471,6 @@ Resources:
                 Resource: '*'
 
 Outputs:
-  ActiveGitHubConnectionArn:
-    Description: Authorized GitHub connection selected for the Source action and its IAM permissions
-    Value: !If [UseExistingGitHubConnection, !Ref ExistingGitHubConnectionArn, !Ref GitHubConnection]
-
   PipelineName:
     Description: Name of the CodePipeline
     Value: !Ref Pipeline
