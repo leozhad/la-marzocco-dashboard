@@ -18,7 +18,9 @@ phases:
     commands:
       - echo "Building Lambda deployment package..."
       - mkdir -p lambda-package
-      - cp src/lambda_function.py src/feed_watchdog.py src/watchdog_email.py lambda-package/
+      - cp src/lambda_function.py lambda-package/
+      # advisor.py is imported by the collector to compute the grind suggestion.
+      - cp src/advisor.py lambda-package/
       - cp -R web lambda-package/web
       - cd lambda-package
       - pip install -r ../requirements.txt -t .
@@ -27,6 +29,12 @@ phases:
       - zip -r ../lambda-deployment-package.zip .
       - cd ..
       - ls -la lambda-deployment-package.zip
+      # The log API is a separate function with its own, much smaller package: it
+      # needs no web assets and no pylamarzocco, only the handler.
+      - mkdir -p log-api-package
+      - cp src/log_api.py log-api-package/
+      - cd log-api-package && zip -r ../log-api-package.zip . && cd ..
+      - ls -la log-api-package.zip
       - echo "Build completed on `date`"
 
   post_build:

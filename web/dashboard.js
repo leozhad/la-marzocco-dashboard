@@ -1,7 +1,7 @@
 import { createMatrix } from './matrix.js';
 import { DEFAULT_COFFEE_DOSE_G, doseForShot, ratioLabel, validDose } from './espresso-ratio.mjs';
 import { MACHINE_SETUP } from './machine-setup.mjs';
-import { initGrinder } from './grinder.mjs';
+import { bagForShot, daysOffRoast, initGrinder, loadStore, mergeState } from './grinder.mjs';
 
 let data = JSON.parse(document.getElementById('machine-data').textContent);
 let selectedTime = data.recent_shots?.[0]?.time;
@@ -39,6 +39,9 @@ renderGrinderTab = initGrinder(document.getElementById('grinder'), data);
 const machineKey = () => data.machine_info?.serial_number || 'linea-mini';
 const currentDose = shot => doseForShot(recipe, machineKey(), shot?.time);
 const shotRatio = shot => ratioLabel(shot?.dose_value, currentDose(shot).grams);
+/* Beans for a shot. Uses the same merged bag list the Grinder tab shows, so the
+ * brew log and the grinder never disagree about which beans were in use. */
+const shotBag = shot => bagForShot(mergeState(data.grinder, loadStore()).bags, shot?.time);
 
 function saveRecipe() {
   try {
@@ -220,6 +223,12 @@ function selectedShot(index) {
   selectedTime = shot.time;
   if (previousTime !== selectedTime) model?.resetReplay();
   updateDoseEditor(shot, previousTime !== selectedTime);
+  const detailBag = shotBag(shot);
+  const detailAge = detailBag ? daysOffRoast(detailBag, shot.time / 1000) : null;
+  set('.shot-beans', detailBag
+    ? [detailBag.name, detailBag.roaster, detailAge === null ? null : `${detailAge} days off roast`]
+        .filter(Boolean).join(' · ')
+    : 'No beans logged for this shot.');
   set('.duration', number(shot.extraction_seconds)); set('.yield', number(shot.dose_value));
   set('.target', number(shot.target_temperature_f)); set('.shot-date', date(shot.time));
   set('.shot-dose', shot.dose_index === 'DoseA' ? 'Dose A' : shot.dose_index === 'DoseB' ? 'Dose B' : shot.dose_index || '');
@@ -233,7 +242,9 @@ function selectedShot(index) {
   updateReplay(model?.diagnostics().replay);
 }
 function renderShots() {
-  const miniature = document.querySelector('.mini-shots'), body = document.querySelector('.journal-list tbody');
+  // Scoped to #journal: the Grinder tab reuses .journal-list for its own table, so an
+  // unscoped selector would depend on DOM order and fill the wrong one if panels moved.
+  const miniature = document.querySelector('.mini-shots'), body = document.querySelector('#journal .journal-list tbody');
   miniature.replaceChildren(); body.replaceChildren();
   const shots = data.recent_shots || [];
   shots.forEach((shot, index) => {
@@ -250,13 +261,20 @@ function renderShots() {
       if (innerWidth <= 700) document.querySelector('.journal-layout>aside').scrollIntoView({ behavior: 'instant', block: 'start' });
     });
     cell.append(control); row.append(cell);
-    [`${number(shot.extraction_seconds)}s`, `${number(shot.dose_value)}g`, shotRatio(shot), `${number(shot.target_temperature_f)}°F`].forEach((text, cellIndex) => {
+    const bag = shotBag(shot);
+    [`${number(shot.extraction_seconds)}s`, `${number(shot.dose_value)}g`, shotRatio(shot), bag?.name || '—', `${number(shot.target_temperature_f)}°F`].forEach((text, cellIndex) => {
       const td = document.createElement('td'); td.textContent = text; row.append(td);
       if (cellIndex === 2) {
         const dose = currentDose(shot);
         const source = document.createElement('small'); source.className = 'ratio-source';
         source.textContent = dose.grams ? `${number(dose.grams)}g ${dose.source === 'recipe default' ? 'default' : 'dose'}` : 'Dose needed';
         td.append(source);
+      }
+      if (cellIndex === 3 && bag) {
+        const age = daysOffRoast(bag, shot.time / 1000);
+        const sub = document.createElement('small');
+        sub.textContent = age === null ? (bag.roaster || '') : `${age}d off roast`;
+        td.append(sub);
       }
     });
     body.append(row);

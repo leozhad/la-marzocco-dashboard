@@ -76,6 +76,24 @@ export function openBag(bags, id, when = Date.now() / 1000) {
   });
 }
 
+/* Which bag was in the grinder at a given moment.
+ *
+ * Resolved by opened_utc rather than by current status, so a shot from last month
+ * stays attributed to the beans that actually produced it instead of being
+ * reassigned to whatever is in the grinder today. Mirrors advisor.active_bag_at. */
+export function activeBagAt(bags, utc) {
+  const opened = (bags || [])
+    .filter(b => b.opened_utc && b.opened_utc <= utc)
+    .sort((a, b) => a.opened_utc - b.opened_utc);
+  return opened.length ? opened[opened.length - 1] : null;
+}
+
+/* Bag label for a shot, given the epoch-ms timestamp the machine reports. */
+export function bagForShot(bags, shotTimeMs) {
+  if (!Number.isFinite(shotTimeMs)) return null;
+  return activeBagAt(bags, shotTimeMs / 1000);
+}
+
 export function daysOffRoast(bag, now = Date.now() / 1000) {
   if (!bag?.roast_date) return null;
   const roasted = Date.parse(`${bag.roast_date}T00:00:00Z`);
