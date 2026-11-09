@@ -17,6 +17,7 @@
       <button role="tab" id="tab-overview" data-tab="overview" aria-selected="true" aria-controls="overview"><small>01</small> The machine</button>
       <button role="tab" id="tab-journal" data-tab="journal" aria-selected="false" aria-controls="journal" tabindex="-1"><small>02</small> Brew log</button>
       <button role="tab" id="tab-inside" data-tab="inside" aria-selected="false" aria-controls="inside" tabindex="-1"><small>03</small> Look inside</button>
+      <button role="tab" id="tab-grinder" data-tab="grinder" aria-selected="false" aria-controls="grinder" tabindex="-1"><small>04</small> Grinder</button>
     </nav>
     <div class="header-actions"><button id="refresh-data" aria-label="Refresh machine data" title="Refresh data">↻</button><button id="matrix-toggle" aria-pressed="false"><span class="matrix-icon" aria-hidden="true">▥</span> Matrix <span class="matrix-state">Off</span></button></div>
   </header>
@@ -85,6 +86,59 @@
           <button class="action secondary-action" id="focus-iot">Locate the IoT gateway ↗</button>
           <p class="replay-explanation">Duration and final yield come from the selected shot. Flow, fill level, paddle motion, and internal layout are illustrative. Playback never sends commands to the machine.</p>
           <p class="model-sources"><a href="https://home.lamarzoccousa.com/installation-guide-linea-mini-connected-machine-retrofit-kit/" target="_blank" rel="noopener">Connectivity-board reference ↗</a></p>
+        </aside>
+      </div>
+    </section>
+    <section id="grinder" class="panel" role="tabpanel" aria-labelledby="tab-grinder" hidden>
+      <div class="grinder-layout">
+        <section class="block grinder-advice">
+          <div class="section-head"><div><div class="kicker">Next shot</div><h2>Dialling in.</h2></div><small id="grinder-stats" style="color:var(--muted);font-size:10px;text-align:right"></small></div>
+          <p id="advice-headline" class="advice-headline">—</p>
+          <p id="advice-detail" class="advice-detail"></p>
+          <div id="advice-metrics" class="advice-metrics" hidden></div>
+          <ul id="advice-caveats" class="advice-caveats"></ul>
+        </section>
+
+        <aside class="block">
+          <div class="section-head"><div><div class="kicker">What you are aiming for</div><h3>Targets</h3></div></div>
+          <form id="target-form" class="grinder-form">
+            <label>Brew ratio <span>1 : x</span>
+              <input id="target-ratio" type="number" step="0.05" min="1" max="5" inputmode="decimal">
+            </label>
+            <label>Shot time <span>sec</span>
+              <input id="target-time" type="number" step="1" min="10" max="60" inputmode="numeric">
+            </label>
+            <button type="submit" class="action">Save targets</button>
+            <p id="target-note" class="grinder-note">Dose and yield are read from the machines; you only set what you are aiming for.</p>
+          </form>
+        </aside>
+
+        <section class="block">
+          <div class="section-head"><div><div class="kicker">Recorded grinds</div><h2>Every dose, measured.</h2></div></div>
+          <table class="journal-list grind-list">
+            <thead><tr><th scope="col">When</th><th scope="col">Dose</th><th scope="col">Grind time</th><th scope="col">Setting</th><th scope="col">Beans</th></tr></thead>
+            <tbody id="grind-rows"></tbody>
+          </table>
+          <p class="journal-note">The grinder weighs every dose itself. Settings appear only for grinds made after the firmware was patched to record them.</p>
+        </section>
+
+        <aside class="block">
+          <div class="section-head"><div><div class="kicker">The shelf</div><h3>Beans</h3></div></div>
+          <div class="bag-current-wrap">
+            <div class="kicker">In the grinder</div>
+            <div id="bag-current" class="bag-current"></div>
+          </div>
+          <div class="kicker" style="margin-top:20px">On deck</div>
+          <ul id="bag-ondeck" class="bag-list"></ul>
+          <form id="bag-form" class="grinder-form bag-form">
+            <div class="kicker">Log a bag you have bought</div>
+            <label>Name <input name="name" type="text" required maxlength="80" placeholder="Sey Ethiopia Gelgelu"></label>
+            <label>Roaster <input name="roaster" type="text" maxlength="60" placeholder="Sey"></label>
+            <label>Roast date <input name="roast_date" type="date"></label>
+            <label>Notes <input name="notes" type="text" maxlength="120" placeholder="washed, floral"></label>
+            <button type="submit" class="action">Add to the shelf</button>
+            <p id="grinder-sync" class="grinder-note"></p>
+          </form>
         </aside>
       </div>
     </section>

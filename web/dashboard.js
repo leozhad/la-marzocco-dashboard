@@ -1,6 +1,7 @@
 import { createMatrix } from './matrix.js';
 import { DEFAULT_COFFEE_DOSE_G, doseForShot, ratioLabel, validDose } from './espresso-ratio.mjs';
 import { MACHINE_SETUP } from './machine-setup.mjs';
+import { initGrinder } from './grinder.mjs';
 
 let data = JSON.parse(document.getElementById('machine-data').textContent);
 let selectedTime = data.recent_shots?.[0]?.time;
@@ -31,6 +32,10 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'nu
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 const date = value => value && Number.isFinite(new Date(value).getTime()) ? dateFormat.format(new Date(value)) : 'Not reported';
 const tabs = [...document.querySelectorAll('[data-tab]')];
+let renderGrinderTab = () => {};
+// Grinder tab. initGrinder returns its own render fn, called from render() so the
+// tab follows every data refresh like the rest of the page.
+renderGrinderTab = initGrinder(document.getElementById('grinder'), data);
 const machineKey = () => data.machine_info?.serial_number || 'linea-mini';
 const currentDose = shot => doseForShot(recipe, machineKey(), shot?.time);
 const shotRatio = shot => ratioLabel(shot?.dose_value, currentDose(shot).grams);
@@ -310,6 +315,7 @@ function render() {
   set('#battery-value', Number.isFinite(status.scale_battery) ? Math.round(status.scale_battery) : '—');
   set('#scale-state', status.scale_connected ? 'Connected Scale' : 'Disconnected');
   renderShots(); renderTrend(); renderDetails(); component(selectedComponent); freshness(); model?.update(data);
+  renderGrinderTab();
 }
 async function refresh() {
   if (refreshing) return;
