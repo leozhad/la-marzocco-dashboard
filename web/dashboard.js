@@ -1,9 +1,13 @@
 import { createMatrix } from './matrix.js';
 import { DEFAULT_COFFEE_DOSE_G, doseForShot, ratioLabel, validDose } from './espresso-ratio.mjs';
 import { MACHINE_SETUP } from './machine-setup.mjs';
-import { bagForShot, daysOffRoast, grinderBags, initGrinder } from './grinder.mjs';
 
 let data = JSON.parse(document.getElementById('machine-data').textContent);
+// Grinder feature flag. The collector publishes features.grinder only when it is on,
+// and the server renders the grinder markup only then too. The module is loaded on
+// demand, so with the flag off the page neither contains nor fetches any of it.
+const GRINDER = Boolean(data.features?.grinder);
+const grinder = GRINDER ? await import('./grinder.mjs') : null;
 let selectedTime = data.recent_shots?.[0]?.time;
 let selectedComponent = 'boiler';
 let model = null;
@@ -31,21 +35,13 @@ const number = value => Number.isFinite(value) ? value.toLocaleString(undefined,
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 const date = value => value && Number.isFinite(new Date(value).getTime()) ? dateFormat.format(new Date(value)) : 'Not reported';
-// Grinder feature flag, published by the collector. When it is off, everything
-// grinder-related is removed from the DOM rather than hidden, so there is no
-// focusable-but-invisible tab for keyboard navigation to land on.
-const GRINDER = Boolean(data.features?.grinder);
-if (!GRINDER) {
-  ['tab-grinder', 'grinder', 'beans-col'].forEach(id => document.getElementById(id)?.remove());
-  document.querySelectorAll('.shot-beans').forEach(node => node.remove());
-}
 const tabs = [...document.querySelectorAll('[data-tab]')];
 let renderGrinderTab = () => {};
 // Grinder tab. initGrinder returns its own render fn, called from render() so the tab
 // follows every data refresh. onChange re-renders the brew log after an owner edit,
 // since opening a bag changes which beans the Beans column shows.
 if (GRINDER) {
-  renderGrinderTab = initGrinder(document.getElementById('grinder'), () => data,
+  renderGrinderTab = grinder.initGrinder(document.getElementById('grinder'), () => data,
     { onChange: () => renderShots() });
 }
 const machineKey = () => data.machine_info?.serial_number || 'linea-mini';
@@ -53,7 +49,7 @@ const currentDose = shot => doseForShot(recipe, machineKey(), shot?.time);
 const shotRatio = shot => ratioLabel(shot?.dose_value, currentDose(shot).grams);
 /* Beans for a shot. Uses the same merged bag list the Grinder tab shows, so the
  * brew log and the grinder never disagree about which beans were in use. */
-const shotBag = shot => (GRINDER ? bagForShot(grinderBags(), shot?.time) : null);
+const shotBag = shot => (GRINDER ? grinder.bagForShot(grinder.grinderBags(), shot?.time) : null);
 
 function saveRecipe() {
   try {
@@ -236,8 +232,8 @@ function selectedShot(index) {
   if (previousTime !== selectedTime) model?.resetReplay();
   updateDoseEditor(shot, previousTime !== selectedTime);
   const detailBag = shotBag(shot);
-  const detailAge = detailBag ? daysOffRoast(detailBag, shot.time / 1000) : null;
-  set('.shot-beans', detailBag
+  const detailAge = detailBag ? grinder.daysOffRoast(detailBag, shot.time / 1000) : null;
+  if (GRINDER) set('.shot-beans', detailBag
     ? [detailBag.name, detailBag.roaster, detailAge === null ? null : `${detailAge} days off roast`]
         .filter(Boolean).join(' · ')
     : 'No beans logged for this shot.');
@@ -283,7 +279,7 @@ function renderShots() {
         td.append(source);
       }
       if (GRINDER && cellIndex === 3 && bag) {
-        const age = daysOffRoast(bag, shot.time / 1000);
+        const age = grinder.daysOffRoast(bag, shot.time / 1000);
         const sub = document.createElement('small');
         sub.textContent = age === null ? (bag.roaster || '') : `${age}d off roast`;
         td.append(sub);

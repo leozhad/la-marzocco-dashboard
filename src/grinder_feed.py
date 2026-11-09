@@ -27,7 +27,10 @@ import advisor
 
 logger = logging.getLogger(__name__)
 
-PK = "espresso"
+PK = "espresso"        # bags, targets, grinds, status: written by the API
+# Shot history gets its own partition key so IAM can confine the collector's writes to
+# it (dynamodb:LeadingKeys). The collector can then never overwrite bags or targets.
+SHOTS_PK = "shots"
 HISTORY_DAYS = 60
 RECENT_GRINDS_SHOWN = 12
 BRIDGE_STALE_AFTER_S = 30 * 60
@@ -69,20 +72,21 @@ class Store:
     boto3's condition-expression objects.
     """
 
-    def __init__(self, table):
+    def __init__(self, table, pk: str = PK):
         self.table = table
+        self.pk = pk
 
     def get(self, sk: str) -> dict:
-        return plain(self.table.get_item(Key={"pk": PK, "sk": sk}).get("Item") or {})
+        return plain(self.table.get_item(Key={"pk": self.pk, "sk": sk}).get("Item") or {})
 
     def put(self, item: dict) -> None:
-        self.table.put_item(Item=to_dynamo({"pk": PK, **item}))
+        self.table.put_item(Item=to_dynamo({"pk": self.pk, **item}))
 
     def newest(self, prefix: str) -> dict | None:
         from boto3.dynamodb.conditions import Key  # noqa: PLC0415 - lazy
 
         page = self.table.query(
-            KeyConditionExpression=Key("pk").eq(PK) & Key("sk").begins_with(prefix),
+            KeyConditionExpression=Key("pk").eq(self.pk) & Key("sk").begins_with(prefix),
             ScanIndexForward=False, Limit=1)
         items = page.get("Items", [])
         return plain(items[0]) if items else None
@@ -91,7 +95,7 @@ class Store:
         """All items under a prefix from since_key onward, oldest first, paginated."""
         from boto3.dynamodb.conditions import Key  # noqa: PLC0415
 
-        cond = Key("pk").eq(PK) & Key("sk").between(since_key, f"{prefix}~")
+        cond = Key("pk").eq(self.pk) & Key("sk").between(since_key, f"{prefix}~")
         items, kwargs = [], {"KeyConditionExpression": cond}
         while True:
             page = self.table.query(**kwargs)
@@ -123,14 +127,14 @@ def persist_shots(store, recent_shots: list[dict]) -> int:
     return written
 
 
-def load(store, now: float) -> dict:
+def load(store, shot_store, now: float) -> dict:
     since_ms = int((now - HISTORY_DAYS * 86400) * 1000)
     return {
         "bags": store.get("bags").get("bags", []),
         "targets": store.get("targets"),
         "status": store.get("status"),
         "grinds": store.since("grind#", f"grind#{since_ms:013d}"),
-        "shots": store.since("shot#", shot_key(since_ms)),
+        "shots": shot_store.since("shot#", shot_key(since_ms)),
     }
 
 
@@ -187,27 +191,35 @@ def build_section(state: dict, now: float) -> dict:
     return {k: v for k, v in section.items() if v is not None}
 
 
-def attach(machine_data: dict, store=None, now: float | None = None) -> dict:
-    """Add `features` (always) and `grinder` (when enabled). Never raises."""
+def attach(machine_data: dict, store=None, shot_store=None,
+           now: float | None = None) -> dict:
+    """Add the grinder section when the flag is on. Never raises.
+
+    With the flag off nothing is added to the published snapshot at all, not even a
+    features key: an absent key is how the page knows the feature is off.
+    """
     now = now or time.time()
     enabled = feature_enabled()
-    machine_data["features"] = {"grinder": enabled}
+    if enabled:
+        machine_data["features"] = {"grinder": True}
 
     table_name = os.environ.get("LOG_TABLE_NAME")
-    if store is None and table_name:
+    if (store is None or shot_store is None) and table_name:
         try:
             import boto3  # noqa: PLC0415
 
-            store = Store(boto3.resource("dynamodb").Table(table_name))
+            table = boto3.resource("dynamodb").Table(table_name)
+            store = store or Store(table, PK)
+            shot_store = shot_store or Store(table, SHOTS_PK)
         except Exception:  # noqa: BLE001
             logger.exception("could not open the espresso log table")
-    if store is None:
+    if store is None or shot_store is None:
         if enabled:
             machine_data["grinder"] = {"available": False}
         return machine_data
 
     try:
-        new = persist_shots(store, machine_data.get("recent_shots") or [])
+        new = persist_shots(shot_store, machine_data.get("recent_shots") or [])
         if new:
             logger.info("persisted %d new shot(s) to history", new)
     except Exception:  # noqa: BLE001 - history is best-effort; never break the page
@@ -217,7 +229,7 @@ def attach(machine_data: dict, store=None, now: float | None = None) -> dict:
         return machine_data
 
     try:
-        machine_data["grinder"] = build_section(load(store, now), now)
+        machine_data["grinder"] = build_section(load(store, shot_store, now), now)
     except Exception:  # noqa: BLE001
         # Log the detail; publish only that it is unavailable. data.json is public.
         logger.exception("could not build the grinder section")

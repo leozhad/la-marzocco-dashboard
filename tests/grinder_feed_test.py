@@ -57,11 +57,12 @@ def flag(value):
 
 
 class FlagTests(unittest.TestCase):
-    def test_off_publishes_no_grinder_section(self):
+    def test_off_publishes_nothing_at_all(self):
+        # Not even a features key: nothing in the public snapshot hints at the feature.
         with flag("false"):
-            out = feed.attach({"recent_shots": []}, store=FakeStore(), now=NOW)
-        self.assertEqual(out["features"], {"grinder": False})
+            out = feed.attach({"recent_shots": []}, store=FakeStore(), shot_store=FakeStore(), now=NOW)
         self.assertNotIn("grinder", out)
+        self.assertNotIn("features", out)
 
     def test_flag_defaults_to_off(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -75,34 +76,35 @@ class FlagTests(unittest.TestCase):
 
     def test_on_publishes_the_section(self):
         with flag("true"):
-            out = feed.attach({"recent_shots": []}, store=FakeStore(), now=NOW)
+            out = feed.attach({"recent_shots": []}, store=FakeStore(), shot_store=FakeStore(), now=NOW)
         self.assertTrue(out["features"]["grinder"])
         self.assertTrue(out["grinder"]["available"])
         self.assertIn("advice", out["grinder"])
 
     def test_history_is_persisted_even_with_the_flag_off(self):
         # Shot history must start accumulating before the bridge exists.
-        store = FakeStore()
+        main, shots = FakeStore(), FakeStore()
         with flag("false"):
-            feed.attach({"recent_shots": [shot(1794000000000)]}, store=store, now=NOW)
-        self.assertIn("shot#1794000000000", store.items)
+            feed.attach({"recent_shots": [shot(1794000000000)]}, store=main, shot_store=shots, now=NOW)
+        self.assertIn("shot#1794000000000", shots.items)
+        self.assertEqual(main.items, {})  # never written to the bags/targets partition
 
 
 class SafetyTests(unittest.TestCase):
     """Failures in the grinder path must never escape into the dashboard."""
 
     def test_store_failure_during_persistence_is_contained(self):
-        store = FakeStore()
-        store.newest = mock.Mock(side_effect=RuntimeError("dynamo down"))
+        shots = FakeStore()
+        shots.newest = mock.Mock(side_effect=RuntimeError("dynamo down"))
         with flag("false"):
-            out = feed.attach({"recent_shots": [shot(1)]}, store=store, now=NOW)
-        self.assertEqual(out["features"], {"grinder": False})
+            out = feed.attach({"recent_shots": [shot(1)]}, store=FakeStore(), shot_store=shots, now=NOW)
+        self.assertNotIn("grinder", out)
 
     def test_store_failure_while_building_is_contained_and_not_leaked(self):
         store = FakeStore()
         store.since = mock.Mock(side_effect=RuntimeError("secret internal detail"))
         with flag("true"):
-            out = feed.attach({"recent_shots": []}, store=store, now=NOW)
+            out = feed.attach({"recent_shots": []}, store=store, shot_store=FakeStore(), now=NOW)
         self.assertEqual(out["grinder"], {"available": False})
         self.assertNotIn("secret internal detail", str(out))  # data.json is public
 
@@ -114,7 +116,7 @@ class SafetyTests(unittest.TestCase):
     def test_machine_data_is_otherwise_untouched(self):
         data = {"recent_shots": [], "machine_info": {"name": "Espresso Replicator"}}
         with flag("true"):
-            out = feed.attach(data, store=FakeStore(), now=NOW)
+            out = feed.attach(data, store=FakeStore(), shot_store=FakeStore(), now=NOW)
         self.assertEqual(out["machine_info"], {"name": "Espresso Replicator"})
 
 

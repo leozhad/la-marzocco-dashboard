@@ -48,6 +48,11 @@ def frontend_bundle():
     for path in sorted(directory.rglob("*")):
         if not path.is_file() or path.name == "index.html":
             continue
+        # With the grinder feature off, its module is not published at all, so the
+        # CDN holds nothing for it. The flag is fixed for the life of a deploy, so
+        # this cached bundle stays consistent with the rendered page.
+        if path.name == "grinder.mjs" and not grinder_feed.feature_enabled():
+            continue
         relative = path.relative_to(directory)
         if any(part.startswith(".") for part in relative.parts):
             continue

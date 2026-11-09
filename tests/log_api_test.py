@@ -20,6 +20,7 @@ sys.path.insert(0, SRC)
 
 TOKEN = "test-token-abcdefghijklmnop"
 BRIDGE_TOKEN = "bridge-token-qrstuvwxyz0123"
+ORIGIN = "origin-verify-value-0987654321"
 
 
 def _reject_floats(value, path="Item"):
@@ -47,7 +48,7 @@ class FakeTable:
         return {"Item": item} if item else {}
 
 
-def load_module():
+def load_module(origin=ORIGIN):
     """Import log_api with boto3 replaced by stubs."""
     table = FakeTable()
     fake_resource = mock.Mock()
@@ -61,14 +62,17 @@ def load_module():
     fake_boto3.client.return_value = fake_secrets
 
     with mock.patch.dict(sys.modules, {"boto3": fake_boto3}), \
-         mock.patch.dict(os.environ, {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s", "BRIDGE_TOKEN_SECRET_NAME": "b"}):
+         mock.patch.dict(os.environ, {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s", "BRIDGE_TOKEN_SECRET_NAME": "b",
+                                      "ORIGIN_VERIFY": origin}):
         sys.modules.pop("log_api", None)
         module = importlib.import_module("log_api")
     return module, table
 
 
-def request(method, body=None, token: str | None = TOKEN):
+def request(method, body=None, token: str | None = TOKEN, origin: str | None = ORIGIN):
     event = {"requestContext": {"http": {"method": method}}, "headers": {}}
+    if origin is not None:
+        event["headers"]["x-origin-verify"] = origin
     if token is not None:
         event["headers"]["authorization"] = f"Bearer {token}"
     if body is not None:
@@ -96,12 +100,12 @@ class AuthTests(unittest.TestCase):
 
     def test_bare_token_without_bearer_prefix_works(self):
         event = {"requestContext": {"http": {"method": "GET"}},
-                 "headers": {"authorization": TOKEN}}
+                 "headers": {"authorization": TOKEN, "x-origin-verify": ORIGIN}}
         self.assertEqual(self.api.handler(event)["statusCode"], 200)
 
     def test_header_casing_is_ignored(self):
         event = {"requestContext": {"http": {"method": "GET"}},
-                 "headers": {"Authorization": f"Bearer {TOKEN}"}}
+                 "headers": {"Authorization": f"Bearer {TOKEN}", "X-Origin-Verify": ORIGIN}}
         self.assertEqual(self.api.handler(event)["statusCode"], 200)
 
     def test_other_methods_are_refused(self):
@@ -379,6 +383,32 @@ class DuplicateIdTests(unittest.TestCase):
                                                    {"id": "a", "name": "y"}]}))
         self.assertEqual(r["statusCode"], 400)
         self.assertEqual(table.items, {})
+
+
+
+class OriginTests(unittest.TestCase):
+    """Only requests that came through CloudFront are served at all."""
+
+    def test_direct_call_without_the_header_is_refused_even_with_a_valid_token(self):
+        api, table = load_module()
+        r = api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}}, origin=None))
+        self.assertEqual(r["statusCode"], 403)
+        self.assertEqual(table.items, {})
+
+    def test_wrong_header_is_refused(self):
+        api, _ = load_module()
+        self.assertEqual(api.handler(request("GET", origin="guess"))["statusCode"], 403)
+
+    def test_unconfigured_origin_value_fails_closed(self):
+        # If the deploy ever leaves ORIGIN_VERIFY empty, nothing is served.
+        api, _ = load_module(origin="")
+        self.assertEqual(api.handler(request("GET", origin=""))["statusCode"], 403)
+        self.assertEqual(api.handler(request("GET"))["statusCode"], 403)
+
+    def test_refusal_is_as_opaque_as_a_bad_token(self):
+        api, _ = load_module()
+        body = json.loads(api.handler(request("GET", origin=None))["body"])
+        self.assertEqual(body, {"error": "forbidden"})
 
 
 if __name__ == "__main__":

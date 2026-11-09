@@ -56,6 +56,12 @@ Parameters:
     Type: String
     Description: Name of the Secrets Manager secret containing La Marzocco credentials
 
+Conditions:
+  # Everything reachable from the internet for the grinder feature exists only while
+  # this is true: the API, its CloudFront route, and the origin secret. With it off
+  # the site exposes nothing grinder-related at all.
+  GrinderEnabled: !Equals [!Ref GrinderFeatureEnabled, 'true']
+
 Resources:
   # Random suffix for unique resource names
   RandomSuffix:
@@ -444,12 +450,21 @@ Resources:
             OriginAccessControlId: !Ref CloudFrontOAC
             S3OriginConfig:
               OriginAccessIdentity: ''
-          - Id: LogApi
-            DomainName: !Sub '${EspressoLogApi}.execute-api.${AWS::Region}.amazonaws.com'
-            CustomOriginConfig:
-              OriginProtocolPolicy: https-only
-              OriginSSLProtocols:
-                - TLSv1.2
+          - !If
+            - GrinderEnabled
+            - Id: LogApi
+              DomainName: !Sub '${EspressoLogApi}.execute-api.${AWS::Region}.amazonaws.com'
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols:
+                  - TLSv1.2
+              # Proves a request came through this distribution. The API refuses
+              # anything without it, so calling the execute-api URL directly fails.
+              # CloudFront overwrites any viewer-supplied header of the same name.
+              OriginCustomHeaders:
+                - HeaderName: X-Origin-Verify
+                  HeaderValue: !GetAtt OriginVerify.Value
+            - !Ref AWS::NoValue
         DefaultCacheBehavior:
           TargetOriginId: !Sub 'S3-${DashboardBucket}'
           ViewerProtocolPolicy: redirect-to-https
@@ -472,23 +487,29 @@ Resources:
           # The write path. Reached same-origin through this distribution, so the
           # browser needs no CORS. Never cached: every request is a mutation or an
           # authorised read. Listed first so it wins over the S3 behaviours.
-          - PathPattern: '/api/*'
-            TargetOriginId: LogApi
-            ViewerProtocolPolicy: https-only
-            AllowedMethods:
-              - GET
-              - HEAD
-              - OPTIONS
-              - PUT
-              - POST
-              - PATCH
-              - DELETE
-            CachedMethods:
-              - GET
-              - HEAD
-            Compress: true
-            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
-            OriginRequestPolicyId: !Ref EspressoLogOriginPolicy
+          - !If
+            - GrinderEnabled
+            # CloudFront only offers all-seven methods when POST is needed; the API
+            # itself defines just GET and POST routes, so the others get API
+            # Gateway's 404 without reaching the function.
+            - PathPattern: '/api/*'
+              TargetOriginId: LogApi
+              ViewerProtocolPolicy: https-only
+              AllowedMethods:
+                - GET
+                - HEAD
+                - OPTIONS
+                - PUT
+                - POST
+                - PATCH
+                - DELETE
+              CachedMethods:
+                - GET
+                - HEAD
+              Compress: true
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad  # Managed-CachingDisabled
+              OriginRequestPolicyId: !Ref EspressoLogOriginPolicy
+            - !Ref AWS::NoValue
           - PathPattern: '/data.json'
             TargetOriginId: !Sub 'S3-${DashboardBucket}'
             ViewerProtocolPolicy: redirect-to-https
@@ -562,14 +583,22 @@ Resources:
                   - s3:ListBucket
                 Resource: !GetAtt DashboardBucket.Arn
               # Espresso log: read bags, targets, grinds and shot history to compute
-              # advice, and PutItem to persist shots (the La Marzocco cloud only
-              # exposes the latest five). The collector never writes bags or targets.
+              # advice.
               - Effect: Allow
                 Action:
                   - dynamodb:GetItem
                   - dynamodb:Query
-                  - dynamodb:PutItem
                 Resource: !GetAtt EspressoLogTable.Arn
+              # ...and write shot history only. The La Marzocco cloud exposes just the
+              # latest five shots, so the collector persists them under their own
+              # partition key; LeadingKeys stops it ever writing bags or targets.
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt EspressoLogTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys:
+                      - shots
               - Effect: Allow
                 Action:
                   - secretsmanager:GetSecretValue
@@ -850,13 +879,18 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              # Exactly the table, exactly the three actions used. No Scan, no
-              # DeleteItem, nothing wildcarded.
+              # Exactly the table, exactly the actions used, and only the
+              # partition it owns. No Scan, no DeleteItem, and it cannot touch the
+              # collector's shot history.
               - Effect: Allow
                 Action:
                   - dynamodb:GetItem
                   - dynamodb:PutItem
                 Resource: !GetAtt EspressoLogTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys:
+                      - espresso
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource:
@@ -884,14 +918,51 @@ Resources:
           TABLE_NAME: !Ref EspressoLogTable
           TOKEN_SECRET_NAME: !Ref EspressoLogToken
           BRIDGE_TOKEN_SECRET_NAME: !Ref EspressoBridgeToken
+          # Empty while the feature is off, so the function refuses every request.
+          ORIGIN_VERIFY: !If [GrinderEnabled, !GetAtt OriginVerify.Value, '']
       Code:
         ZipFile: |
           def handler(event, context):
               return {"statusCode": 503,
                       "body": "{\"error\": \"placeholder; deploy the real code\"}"}
 
+  # Everything below is internet-reachable, so it exists only while the feature is on.
+  OriginVerifyFunction:
+    Type: AWS::Lambda::Function
+    Condition: GrinderEnabled
+    Properties:
+      FunctionName: !Sub '${ProjectName}-origin-verify-generator'
+      Description: Generates the shared value CloudFront sends to the log API
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt RandomSuffixFunctionRole.Arn
+      Timeout: 10
+      Code:
+        ZipFile: |
+          import secrets
+          import cfnresponse
+          def handler(event, context):
+              try:
+                  if event['RequestType'] == 'Delete':
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                      return
+                  value = secrets.token_urlsafe(32)
+                  # noEcho keeps the value out of DescribeStack responses.
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS,
+                                   {'Value': value}, noEcho=True)
+              except Exception as e:
+                  print(f"Error: {type(e).__name__}")
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {})
+
+  OriginVerify:
+    Type: AWS::CloudFormation::CustomResource
+    Condition: GrinderEnabled
+    Properties:
+      ServiceToken: !GetAtt OriginVerifyFunction.Arn
+
   EspressoLogApi:
     Type: AWS::ApiGatewayV2::Api
+    Condition: GrinderEnabled
     Properties:
       Name: !Sub '${ProjectName}-log-api'
       ProtocolType: HTTP
@@ -901,21 +972,41 @@ Resources:
 
   EspressoLogIntegration:
     Type: AWS::ApiGatewayV2::Integration
+    Condition: GrinderEnabled
     Properties:
       ApiId: !Ref EspressoLogApi
       IntegrationType: AWS_PROXY
       IntegrationUri: !GetAtt EspressoLogFunction.Arn
       PayloadFormatVersion: '2.0'
 
-  EspressoLogRoute:
+  # Exactly the two methods the API serves. Anything else is API Gateway's 404 and
+  # never reaches the function.
+  EspressoLogGetRoute:
     Type: AWS::ApiGatewayV2::Route
+    Condition: GrinderEnabled
     Properties:
       ApiId: !Ref EspressoLogApi
-      RouteKey: 'ANY /api/log'
+      RouteKey: 'GET /api/log'
       Target: !Sub 'integrations/${EspressoLogIntegration}'
+
+  EspressoLogPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: GrinderEnabled
+    Properties:
+      ApiId: !Ref EspressoLogApi
+      RouteKey: 'POST /api/log'
+      Target: !Sub 'integrations/${EspressoLogIntegration}'
+
+  EspressoLogAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: GrinderEnabled
+    Properties:
+      LogGroupName: !Sub '/aws/apigateway/${ProjectName}-log-api'
+      RetentionInDays: 30
 
   EspressoLogStage:
     Type: AWS::ApiGatewayV2::Stage
+    Condition: GrinderEnabled
     Properties:
       ApiId: !Ref EspressoLogApi
       StageName: $default
@@ -924,9 +1015,14 @@ Resources:
         # A human pressing save. Anything beyond this is abuse or a loop.
         ThrottlingBurstLimit: 10
         ThrottlingRateLimit: 5
+      # One line per request. Carries no tokens or bodies, only the request shape.
+      AccessLogSettings:
+        DestinationArn: !GetAtt EspressoLogAccessLogs.Arn
+        Format: '{"requestId":"$context.requestId","time":"$context.requestTime","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latencyMs":"$context.responseLatency","userAgent":"$context.identity.userAgent","integrationError":"$context.integrationErrorMessage"}'
 
   EspressoLogInvokePermission:
     Type: AWS::Lambda::Permission
+    Condition: GrinderEnabled
     Properties:
       FunctionName: !Ref EspressoLogFunction
       Action: lambda:InvokeFunction
@@ -936,6 +1032,7 @@ Resources:
   # Forward Authorization and the body through to the API, and never cache it.
   EspressoLogOriginPolicy:
     Type: AWS::CloudFront::OriginRequestPolicy
+    Condition: GrinderEnabled
     Properties:
       OriginRequestPolicyConfig:
         Name: !Sub '${ProjectName}-log-api-origin'
@@ -948,6 +1045,102 @@ Resources:
           CookieBehavior: none
         QueryStringsConfig:
           QueryStringBehavior: none
+
+  # ---------------------------------------------------------------------------
+  # Alarms. E-mailed to AlertRecipient via SNS; AWS sends a one-time subscription
+  # confirmation that must be clicked before alarms are delivered.
+  #
+  # The topic is not KMS-encrypted on purpose: CloudWatch alarms cannot publish to
+  # a topic encrypted with the AWS-managed aws/sns key, and alarm notifications
+  # carry only alarm names and states, so a customer-managed key ($1/month) would
+  # protect nothing of value.
+  # ---------------------------------------------------------------------------
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${ProjectName}-alerts'
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertRecipient
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # The grinder feed catches its own failures so they can never break the page,
+  # which also means they never surface as Lambda errors. This turns them into a
+  # metric. Shot history is persisted whether or not the feature is on, so this
+  # alarm exists in both states.
+  GrinderFeedFailureFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref LambdaLogGroup
+      FilterPattern: '?"could not persist shot history" ?"could not build the grinder section" ?"could not open the espresso log table"'
+      MetricTransformations:
+        - MetricNamespace: !Ref ProjectName
+          MetricName: GrinderFeedFailures
+          MetricValue: '1'
+          DefaultValue: 0
+
+  GrinderFeedFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-grinder-feed-failing'
+      AlarmDescription: >-
+        The collector failed to read or write the espresso log in two of the last
+        three runs. The dashboard still renders; grinder data and shot history do not.
+      Namespace: !Ref ProjectName
+      MetricName: GrinderFeedFailures
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  LogApiErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: GrinderEnabled
+    Properties:
+      AlarmName: !Sub '${ProjectName}-log-api-errors'
+      AlarmDescription: The espresso log write API function raised an error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref EspressoLogFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  LogApi5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: GrinderEnabled
+    Properties:
+      AlarmName: !Sub '${ProjectName}-log-api-5xx'
+      AlarmDescription: The espresso log API returned server errors.
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref EspressoLogApi
+        - Name: Stage
+          Value: $default
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
 
 
 Outputs:
@@ -1018,6 +1211,7 @@ Outputs:
       Name: !Sub '${AWS::StackName}-EspressoLogTokenSecret'
 
   EspressoLogEndpoint:
+    Condition: GrinderEnabled
     Description: Write API, reached same-origin through CloudFront
     Value: !Sub 'https://${DomainName}/api/log'
 
@@ -1028,3 +1222,7 @@ Outputs:
   GrinderFeature:
     Description: Whether the grinder integration is shown on the site
     Value: !Ref GrinderFeatureEnabled
+
+  AlertTopicArn:
+    Description: SNS topic for alarms; confirm the e-mail subscription once
+    Value: !Ref AlertTopic

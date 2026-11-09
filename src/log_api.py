@@ -44,6 +44,12 @@ import boto3
 TABLE_NAME = os.environ["TABLE_NAME"]
 TOKEN_SECRET_NAME = os.environ["TOKEN_SECRET_NAME"]
 BRIDGE_TOKEN_SECRET_NAME = os.environ.get("BRIDGE_TOKEN_SECRET_NAME", "")
+# Shared value CloudFront adds as a custom origin header. Requests without it did not
+# come through the site's distribution -- someone calling the execute-api URL directly
+# -- and are refused before any token is examined. Empty means "refuse everything",
+# so a misconfiguration fails closed rather than open.
+ORIGIN_VERIFY = os.environ.get("ORIGIN_VERIFY", "")
+ORIGIN_HEADER = "x-origin-verify"
 
 # The owner client posts the whole bag list, so the payload grows with history. At one
 # bag a week, 300 bags is about six years; at ~200 bytes each that is ~60 KB, so the body
@@ -103,6 +109,14 @@ def _json_default(value):
     if isinstance(value, Decimal):
         return int(value) if value == value.to_integral_value() else float(value)
     raise TypeError(f"not serialisable: {type(value)!r}")
+
+
+def via_cloudfront(event: dict) -> bool:
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    supplied = headers.get(ORIGIN_HEADER, "")
+    if not ORIGIN_VERIFY or not supplied:
+        return False
+    return hmac.compare_digest(supplied, ORIGIN_VERIFY)
 
 
 def who(event: dict) -> str | None:
@@ -336,6 +350,10 @@ def read_owner_state() -> dict:
 def handler(event, _context=None):
     method = (event.get("requestContext", {}).get("http", {}).get("method")
               or event.get("httpMethod") or "").upper()
+
+    if not via_cloudfront(event):
+        # Same opaque answer as a bad token: a direct caller learns nothing.
+        return _reply(403, {"error": "forbidden"})
 
     caller = who(event)
     if caller is None:
