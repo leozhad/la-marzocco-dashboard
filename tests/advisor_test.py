@@ -4,12 +4,14 @@ The behaviours that matter most are the refusals: the advisor must decline to in
 a sensitivity it cannot measure, must not act on a single shot, and must not attribute
 a bean change to a grind change.
 """
+import datetime as dt
 import os
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+import advisor  # noqa: E402
 from advisor import (  # noqa: E402
     DEFAULT_MAX_STEP_MM,
     Sample,
@@ -197,3 +199,82 @@ class AdviceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class BagTests(unittest.TestCase):
+    """The on-deck -> active -> finished lifecycle."""
+
+    def bags(self):
+        return [
+            {"id": "b1", "name": "Verve Streetlevel", "roast_date": "2026-10-20",
+             "status": "finished", "opened_utc": 1000.0, "finished_utc": 5000.0},
+            {"id": "b2", "name": "Sey Ethiopia", "roast_date": "2026-11-05",
+             "status": "active", "opened_utc": 5000.0},
+            {"id": "b3", "name": "Onyx Geometry", "roast_date": "2026-11-08",
+             "status": "on_deck"},
+        ]
+
+    def test_on_deck_bag_is_never_attributed_shots(self):
+        # A bag sitting in the cupboard must not claim shots.
+        self.assertEqual(advisor.active_bag_at(self.bags(), 9999.0)["id"], "b2")
+
+    def test_historical_shots_keep_their_original_bag(self):
+        # Resolved by opened_utc, not by which bag is active now.
+        self.assertEqual(advisor.active_bag_at(self.bags(), 2000.0)["id"], "b1")
+
+    def test_no_bag_before_the_first_one_was_opened(self):
+        self.assertIsNone(advisor.active_bag_at(self.bags(), 500.0))
+
+    def test_opening_a_bag_finishes_the_previous_one(self):
+        out = advisor.open_bag(self.bags(), "b3", when=9000.0)
+        by_id = {b["id"]: b for b in out}
+        self.assertEqual(by_id["b3"]["status"], "active")
+        self.assertEqual(by_id["b3"]["opened_utc"], 9000.0)
+        self.assertEqual(by_id["b2"]["status"], "finished")
+        self.assertEqual(by_id["b2"]["finished_utc"], 9000.0)
+
+    def test_open_bag_does_not_mutate_its_input(self):
+        original = self.bags()
+        advisor.open_bag(original, "b3", when=9000.0)
+        self.assertEqual(original[2]["status"], "on_deck")
+
+    def test_unknown_bag_id_is_ignored_not_fatal(self):
+        out = advisor.open_bag(self.bags(), "nope", when=9000.0)
+        self.assertEqual(len(out), 3)
+
+    def test_days_off_roast_uses_the_purchase_time_roast_date(self):
+        bag = {"roast_date": "2026-11-05"}
+        utc = dt.datetime(2026, 11, 9, tzinfo=dt.UTC).timestamp()
+        self.assertEqual(advisor.days_off_roast(bag, utc), 4)
+
+    def test_days_off_roast_tolerates_missing_or_bad_dates(self):
+        utc = dt.datetime(2026, 11, 9, tzinfo=dt.UTC).timestamp()
+        self.assertIsNone(advisor.days_off_roast({}, utc))
+        self.assertIsNone(advisor.days_off_roast({"roast_date": "whenever"}, utc))
+        self.assertIsNone(advisor.days_off_roast(None, utc))
+
+    def test_annotate_attaches_bag_and_age_to_samples(self):
+        utc = dt.datetime(2026, 11, 9, tzinfo=dt.UTC).timestamp()
+        bags = [{"id": "b2", "roast_date": "2026-11-05", "opened_utc": utc - 86400}]
+        s = [Sample(utc=utc, dose_g=18.0, yield_g=36.0, time_s=30.0, grind_mm=0.026)]
+        advisor.annotate_bags(s, bags)
+        self.assertEqual(s[0].bag, "b2")
+        self.assertEqual(s[0].days_off_roast, 4)
+
+    def test_bag_changes_feed_the_confound_guard(self):
+        changes = advisor.bag_change_times(self.bags())
+        self.assertEqual(changes, [1000.0, 5000.0])
+        grinds = [{"observed_utc": 4980.0, "measured_g": 18.0, "type": "grind"}]
+        shots = [{"time": 5010_000, "extraction_seconds": 30.0, "dose_value": 36.0}]
+        out = advisor.join_shots(grinds, shots, bag_changes=changes)
+        self.assertIsNotNone(out[0].confounded)
+
+    def test_validation(self):
+        self.assertEqual(advisor.validate_bag({"name": "x"}), [])
+        self.assertIn("needs a name", " ".join(advisor.validate_bag({})))
+        self.assertIn("YYYY-MM-DD",
+                      " ".join(advisor.validate_bag({"name": "x", "roast_date": "5/11"})))
+        self.assertIn("opened_utc",
+                      " ".join(advisor.validate_bag({"name": "x", "status": "active"})))
+        self.assertIn("status must be",
+                      " ".join(advisor.validate_bag({"name": "x", "status": "drinking"})))

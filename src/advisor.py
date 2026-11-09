@@ -51,6 +51,7 @@ These are the difference between advice and noise, and each is enforced below:
 
 from __future__ import annotations
 
+import datetime as dt
 import statistics
 from dataclasses import dataclass, field
 
@@ -310,3 +311,97 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
         shots_used=len(at_setting),
         caveats=caveats,
     )
+
+# --- Bags -------------------------------------------------------------------------
+#
+# A bag has three states, which mirrors how coffee is actually handled:
+#
+#   on_deck   bought and logged, not yet in the grinder. Logged at purchase so the
+#             roast date is captured while the label is still in hand -- by the time
+#             the beans are decanted into a storage container the label is usually
+#             gone, and days-off-roast is one of the advisor's inputs.
+#   active    currently in the grinder. At most one at a time.
+#   finished  superseded by a later bag.
+#
+# Opening a bag is the event the advisor cares about: it resets the per-bag
+# intercept while the pooled grind sensitivity carries over.
+
+BAG_STATES = ("on_deck", "active", "finished")
+
+
+def validate_bag(bag: dict) -> list[str]:
+    """Return a list of problems; empty means acceptable."""
+    problems = []
+    if not str(bag.get("name", "")).strip():
+        problems.append("a bag needs a name")
+    state = bag.get("status", "on_deck")
+    if state not in BAG_STATES:
+        problems.append(f"status must be one of {', '.join(BAG_STATES)}")
+    roasted = bag.get("roast_date")
+    if roasted:
+        try:
+            dt.date.fromisoformat(str(roasted))
+        except ValueError:
+            problems.append("roast_date must be YYYY-MM-DD")
+    if state == "active" and not bag.get("opened_utc"):
+        problems.append("an active bag needs opened_utc")
+    return problems
+
+
+def open_bag(bags: list[dict], bag_id: str, when: float) -> list[dict]:
+    """Move a bag to active, finishing whichever bag was active before it.
+
+    Returns a new list; the input is not modified. Unknown ids are ignored rather
+    than raising, so a stale client cannot wedge the collector.
+    """
+    out = []
+    for b in bags:
+        b = dict(b)
+        if b.get("id") == bag_id:
+            b["status"] = "active"
+            b.setdefault("opened_utc", when)
+        elif b.get("status") == "active":
+            b["status"] = "finished"
+            b.setdefault("finished_utc", when)
+        out.append(b)
+    return out
+
+
+def active_bag_at(bags: list[dict], utc: float) -> dict | None:
+    """Which bag was in the grinder at a given moment.
+
+    Resolved by opened_utc rather than by current status, so historical shots are
+    attributed to the bag that was actually in use at the time, not to whatever is
+    in the grinder now.
+    """
+    opened = sorted(
+        (b for b in bags if b.get("opened_utc") and b["opened_utc"] <= utc),
+        key=lambda b: b["opened_utc"],
+    )
+    return opened[-1] if opened else None
+
+
+def days_off_roast(bag: dict | None, utc: float) -> float | None:
+    if not bag or not bag.get("roast_date"):
+        return None
+    try:
+        roasted = dt.date.fromisoformat(str(bag["roast_date"]))
+    except ValueError:
+        return None
+    shot_day = dt.datetime.fromtimestamp(utc, dt.UTC).date()
+    return (shot_day - roasted).days
+
+
+def bag_change_times(bags: list[dict]) -> list[float]:
+    """Every moment a bag was opened, for the confound guard in join_shots()."""
+    return sorted(b["opened_utc"] for b in bags if b.get("opened_utc"))
+
+
+def annotate_bags(samples: list[Sample], bags: list[dict]) -> list[Sample]:
+    """Attach the bag in use and days-off-roast to each sample, in place."""
+    for s in samples:
+        bag = active_bag_at(bags, s.utc)
+        if bag:
+            s.bag = bag.get("id") or bag.get("name")
+            s.days_off_roast = days_off_roast(bag, s.utc)
+    return samples
