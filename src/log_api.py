@@ -248,6 +248,9 @@ def clean_status(raw: dict) -> dict:
         "restarts": _number(raw, "restarts", 0, 10_000_000, integer=True),
         "module_uptime_s": _number(raw, "module_uptime_s", 0, 10**9),
     }
+    if raw.get("grinder_reachable") is not None:
+        # Lets the page tell "bridge down" apart from "grinder switched off".
+        status["grinder_reachable"] = bool(raw.get("grinder_reachable"))
     return {k: v for k, v in status.items() if v is not None}
 
 

@@ -259,9 +259,11 @@ export function initGrinder(root, getData, { onChange = () => {} } = {}) {
 
     const bridge = root.querySelector('#bridge-state');
     if (grinder?.available) {
-      bridge.textContent = grinder.bridge_online
-        ? `Bridge online · last seen ${ago(grinder.bridge_last_seen_utc)}`
-        : `Bridge offline · last seen ${ago(grinder.bridge_last_seen_utc)}`;
+      bridge.textContent = !grinder.bridge_online
+        ? `Bridge offline · last seen ${ago(grinder.bridge_last_seen_utc)}`
+        : grinder.grinder_reachable === false
+          ? 'Bridge online · grinder switched off'
+          : `Bridge online · last seen ${ago(grinder.bridge_last_seen_utc)}`;
       bridge.dataset.online = String(Boolean(grinder.bridge_online));
     } else {
       bridge.textContent = ''; delete bridge.dataset.online;

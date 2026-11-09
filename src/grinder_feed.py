@@ -175,6 +175,7 @@ def build_section(state: dict, now: float) -> dict:
         "warnings": status.get("warnings"),
         "bridge_last_seen_utc": seen,
         "bridge_online": bool(seen and now - seen < BRIDGE_STALE_AFTER_S),
+        "grinder_reachable": status.get("grinder_reachable"),
         "grinds_in_window": len(grinds),
         "window_days": HISTORY_DAYS,
         "dose_within_02g_pct": round(100 * within / len(weighed)) if weighed else None,
