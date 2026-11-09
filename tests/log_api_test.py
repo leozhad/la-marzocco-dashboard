@@ -12,12 +12,26 @@ import os
 import sys
 import time
 import unittest
+from decimal import Decimal
 from unittest import mock
 
 SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 sys.path.insert(0, SRC)
 
 TOKEN = "test-token-abcdefghijklmnop"
+BRIDGE_TOKEN = "bridge-token-qrstuvwxyz0123"
+
+
+def _reject_floats(value, path="Item"):
+    """Mirror boto3: the DynamoDB resource raises TypeError on any Python float."""
+    if isinstance(value, float):
+        raise TypeError(f"Float types are not supported. Use Decimal types instead. ({path})")
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _reject_floats(v, f"{path}.{k}")
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            _reject_floats(v, f"{path}[{i}]")
 
 
 class FakeTable:
@@ -25,6 +39,7 @@ class FakeTable:
         self.items = {}
 
     def put_item(self, Item):  # noqa: N803 - boto3 casing
+        _reject_floats(Item)
         self.items[(Item["pk"], Item["sk"])] = Item
 
     def get_item(self, Key):  # noqa: N803
@@ -38,15 +53,15 @@ def load_module():
     fake_resource = mock.Mock()
     fake_resource.Table.return_value = table
     fake_secrets = mock.Mock()
-    fake_secrets.get_secret_value.return_value = {
-        "SecretString": json.dumps({"token": TOKEN})
+    fake_secrets.get_secret_value.side_effect = lambda SecretId: {  # noqa: N803
+        "SecretString": json.dumps({"token": BRIDGE_TOKEN if SecretId == "b" else TOKEN})
     }
     fake_boto3 = mock.Mock()
     fake_boto3.resource.return_value = fake_resource
     fake_boto3.client.return_value = fake_secrets
 
     with mock.patch.dict(sys.modules, {"boto3": fake_boto3}), \
-         mock.patch.dict(os.environ, {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s"}):
+         mock.patch.dict(os.environ, {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s", "BRIDGE_TOKEN_SECRET_NAME": "b"}):
         sys.modules.pop("log_api", None)
         module = importlib.import_module("log_api")
     return module, table
@@ -126,7 +141,8 @@ class TargetTests(unittest.TestCase):
     def test_valid_targets_are_stored(self):
         r = self.api.handler(request("POST", {"targets": {"ratio": 2.2, "time_s": 30}}))
         self.assertEqual(r["statusCode"], 200)
-        self.assertEqual(self.table.items[("espresso", "targets")]["ratio"], 2.2)
+        # Stored as Decimal, which is what DynamoDB requires.
+        self.assertEqual(self.table.items[("espresso", "targets")]["ratio"], Decimal("2.2"))
 
     def test_absurd_ratio_is_refused(self):
         for ratio in (0, 0.1, 99, -2):
@@ -229,6 +245,140 @@ class BagTests(unittest.TestCase):
     def test_responses_are_not_cacheable(self):
         r = self.post([{"name": "x"}])
         self.assertEqual(r["headers"]["cache-control"], "no-store")
+
+
+
+GRIND = {"observed_utc": 1794194655.2, "source": "shotlog", "shots_total": 2229,
+         "recipe": 1, "target_g": 18.0, "measured_g": 17.48, "grind_s": 3.706,
+         "disc_mm": 0.026, "serial": "240207042"}
+
+
+class FloatTests(unittest.TestCase):
+    """boto3 refuses floats. Every write path must convert them."""
+
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def test_targets_with_floats_are_storable(self):
+        r = self.api.handler(request("POST", {"targets": {"ratio": 2.15, "time_s": 28.5}}))
+        self.assertEqual(r["statusCode"], 200)
+
+    def test_grinds_with_floats_are_storable(self):
+        r = self.api.handler(request("POST", {"grinds": [GRIND]}, token=BRIDGE_TOKEN))
+        self.assertEqual(r["statusCode"], 200)
+
+    def test_get_returns_plain_numbers(self):
+        self.api.handler(request("POST", {"targets": {"ratio": 2.15, "time_s": 28.5}}))
+        body = json.loads(self.api.handler(request("GET"))["body"])
+        self.assertEqual(body["targets"], {"ratio": 2.15, "time_s": 28.5})
+
+
+class ScopeTests(unittest.TestCase):
+    """The bridge token and the owner token can each do only their own job."""
+
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def test_bridge_can_write_grinds(self):
+        r = self.api.handler(request("POST", {"grinds": [GRIND]}, token=BRIDGE_TOKEN))
+        self.assertEqual(r["statusCode"], 200)
+        self.assertEqual(json.loads(r["body"])["grinds_written"], 1)
+
+    def test_bridge_cannot_touch_bags_or_targets(self):
+        for body in ({"bags": [{"name": "x"}]}, {"targets": {"ratio": 2, "time_s": 28}}):
+            r = self.api.handler(request("POST", body, token=BRIDGE_TOKEN))
+            self.assertEqual(r["statusCode"], 403, body)
+        self.assertEqual(self.table.items, {})
+
+    def test_bridge_cannot_read_owner_state(self):
+        self.assertEqual(self.api.handler(request("GET", token=BRIDGE_TOKEN))["statusCode"], 403)
+
+    def test_owner_cannot_forge_grinds(self):
+        r = self.api.handler(request("POST", {"grinds": [GRIND]}))
+        self.assertEqual(r["statusCode"], 403)
+        self.assertEqual(self.table.items, {})
+
+    def test_mixed_request_is_refused_entirely(self):
+        # One permitted and one forbidden field: nothing at all may be written.
+        r = self.api.handler(request("POST", {"grinds": [GRIND], "bags": [{"name": "x"}]},
+                                     token=BRIDGE_TOKEN))
+        self.assertEqual(r["statusCode"], 403)
+        self.assertEqual(self.table.items, {})
+
+
+class GrindTests(unittest.TestCase):
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def post(self, grinds):
+        return self.api.handler(request("POST", {"grinds": grinds}, token=BRIDGE_TOKEN))
+
+    def test_resending_a_grind_overwrites_rather_than_duplicates(self):
+        self.post([GRIND]); self.post([GRIND])
+        keys = [k for k in self.table.items if k[1].startswith("grind#")]
+        self.assertEqual(len(keys), 1)
+
+    def test_grind_keys_sort_chronologically(self):
+        early = dict(GRIND, observed_utc=1794000000.0, shots_total=2000)
+        late = dict(GRIND, observed_utc=1794194655.2, shots_total=2229)
+        self.post([late, early])
+        keys = sorted(k[1] for k in self.table.items)
+        self.assertTrue(keys[0].startswith("grind#1794000000000"))
+
+    def test_unknown_fields_inside_a_grind_are_dropped(self):
+        self.post([dict(GRIND, injected="<script>")])
+        stored = next(v for k, v in self.table.items.items() if k[1].startswith("grind#"))
+        self.assertNotIn("injected", stored)
+
+    def test_out_of_range_values_are_refused(self):
+        for bad in ({"measured_g": 500}, {"disc_mm": -1}, {"recipe": 9},
+                    {"source": "made-up"}, {"observed_utc": 5}, {"shots_total": -3}):
+            r = self.post([dict(GRIND, **bad)])
+            self.assertEqual(r["statusCode"], 400, bad)
+        self.assertEqual(self.table.items, {})
+
+    def test_one_bad_grind_writes_none_of_the_batch(self):
+        r = self.post([GRIND, dict(GRIND, measured_g="heavy")])
+        self.assertEqual(r["statusCode"], 400)
+        self.assertEqual(self.table.items, {})
+
+    def test_batch_size_is_capped(self):
+        many = [dict(GRIND, shots_total=i) for i in range(60)]
+        self.assertEqual(self.post(many)["statusCode"], 400)
+
+    def test_unweighed_grind_is_accepted(self):
+        # ~7% of real grinds never settle a weight; that is data, not an error.
+        g = {k: v for k, v in GRIND.items() if k != "measured_g"}
+        self.assertEqual(self.post([g])["statusCode"], 200)
+
+    def test_booleans_are_not_numbers(self):
+        self.assertEqual(self.post([dict(GRIND, recipe=True)])["statusCode"], 400)
+
+
+class StatusTests(unittest.TestCase):
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def test_heartbeat_is_stored(self):
+        status = {"observed_utc": time.time(), "serial": "240207042", "model": "E65S GbW",
+                  "sw_version": 300, "hw_version": 4, "shots_total": 2229,
+                  "kg_ground": 42.58, "errors": 0, "warnings": 0, "restarts": 87}
+        r = self.api.handler(request("POST", {"status": status}, token=BRIDGE_TOKEN))
+        self.assertEqual(r["statusCode"], 200)
+        self.assertIn(("espresso", "status"), self.table.items)
+
+    def test_heartbeat_needs_a_time(self):
+        r = self.api.handler(request("POST", {"status": {"serial": "x"}}, token=BRIDGE_TOKEN))
+        self.assertEqual(r["statusCode"], 400)
+
+
+class DuplicateIdTests(unittest.TestCase):
+    def test_duplicate_bag_ids_are_refused(self):
+        api, table = load_module()
+        r = api.handler(request("POST", {"bags": [{"id": "a", "name": "x"},
+                                                   {"id": "a", "name": "y"}]}))
+        self.assertEqual(r["statusCode"], 400)
+        self.assertEqual(table.items, {})
 
 
 if __name__ == "__main__":

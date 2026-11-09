@@ -71,7 +71,7 @@
       <details class="utility"><summary>Machine details, maintenance & firmware</summary><div class="utility-grid"><div><div class="kicker">Lifetime activity</div><p id="lifetime"></p><div class="kicker">Owner-confirmed setup</div><p id="hardware-details"></p></div><div><div class="kicker">Care & configuration</div><p id="maintenance"></p><div id="network-details"></div></div><div><div class="kicker">Installed firmware</div><p id="firmware"></p><div id="firmware-notes"></div></div></div><p class="model-fidelity">3D exterior matched to your reference photo. Internal placement and analog gauge needles are illustrative; pressure isn’t reported by the cloud API. <a href="https://lamarzoccousa.com/wp-content/uploads/2019/04/Lineamini_Parts_Catalog_V1.5COLOR.pdf" target="_blank" rel="noopener">Parts catalog ↗</a> · <a href="https://home.lamarzoccousa.com/product/connected-scale/" target="_blank" rel="noopener">Connected Scale ↗</a> · <a href="https://www.pantechnicondesign.com/products/linea-lunar-scale-mod?variant=17451672647" target="_blank" rel="noopener">Pantechnicon tray ↗</a> · <a href="https://www.pantechnicondesign.com/products/linea-mini-wood" target="_blank" rel="noopener">Wood kit ↗</a> · <a href="https://fellowproducts.com/products/monty-milk-art-cups" target="_blank" rel="noopener">Fellow Monty cups ↗</a></p></details>
     </section>
     <section id="journal" class="panel" role="tabpanel" aria-labelledby="tab-journal" hidden>
-      <div class="journal-layout"><section class="block"><div class="section-head"><div><div class="kicker">Recorded extractions</div><h2>Your recent extractions.</h2></div></div><table class="journal-list"><thead><tr><th scope="col">Shot</th><th scope="col">Time</th><th scope="col">Yield</th><th scope="col">Ratio</th><th scope="col">Beans</th><th scope="col">Target</th></tr></thead><tbody></tbody></table><p class="journal-note">Select an extraction to compare it with the others. Time and yield describe consistency; they don’t tell us how the coffee tasted.</p></section><aside class="block"><div class="section-head"><div><div class="kicker">Selected extraction</div><h2 id="journal-title">The latest shot</h2></div></div><div class="shot-metrics"><div><strong><b class="duration" style="font-weight:400"></b><small>s</small></strong><span>Extraction</span></div><div><strong><b class="yield" style="font-weight:400"></b><small>g</small></strong><span>Yield in cup</span></div><div><strong><b class="target" style="font-weight:400"></b><small>°F</small></strong><span>Brew target</span></div><div><strong class="ratio">—</strong><span>Brew ratio</span></div></div><p class="shot-date" style="color:var(--muted);font-size:11px"></p><p class="shot-beans" style="color:var(--muted);font-size:11px;margin-top:4px"></p><div class="comparison"><div class="kicker">Against these five shots</div><p id="comparison"></p></div><form id="dose-settings" class="dose-settings"><h3>Coffee dose</h3><p>Brew ratio is dry coffee in : espresso out. For example, 18g in and 36g out is 1:2.</p><label for="default-coffee-dose">Recipe default (g)<input id="default-coffee-dose" type="number" min="0.1" max="50" step="0.1" inputmode="decimal" placeholder="Enter your usual dose"></label><label for="shot-coffee-dose">This shot (g)<input id="shot-coffee-dose" type="number" min="0.1" max="50" step="0.1" inputmode="decimal" placeholder="Use recipe default"></label><div><button type="submit">Save coffee dose</button><button id="use-default-dose" type="button">Use default for this shot</button></div><p class="ratio-note" role="status"></p><small id="dose-storage-note">Saved on this device. The machine reports beverage yield, not dry coffee dose.</small><a href="https://home.lamarzoccousa.com/using-espresso-brew-ratios/" target="_blank" rel="noopener">About espresso ratios ↗</a></form></aside></div>
+      <div class="journal-layout"><section class="block"><div class="section-head"><div><div class="kicker">Recorded extractions</div><h2>Your recent extractions.</h2></div></div><table class="journal-list"><thead><tr><th scope="col">Shot</th><th scope="col">Time</th><th scope="col">Yield</th><th scope="col">Ratio</th><th scope="col" id="beans-col">Beans</th><th scope="col">Target</th></tr></thead><tbody></tbody></table><p class="journal-note">Select an extraction to compare it with the others. Time and yield describe consistency; they don’t tell us how the coffee tasted.</p></section><aside class="block"><div class="section-head"><div><div class="kicker">Selected extraction</div><h2 id="journal-title">The latest shot</h2></div></div><div class="shot-metrics"><div><strong><b class="duration" style="font-weight:400"></b><small>s</small></strong><span>Extraction</span></div><div><strong><b class="yield" style="font-weight:400"></b><small>g</small></strong><span>Yield in cup</span></div><div><strong><b class="target" style="font-weight:400"></b><small>°F</small></strong><span>Brew target</span></div><div><strong class="ratio">—</strong><span>Brew ratio</span></div></div><p class="shot-date" style="color:var(--muted);font-size:11px"></p><p class="shot-beans" style="color:var(--muted);font-size:11px;margin-top:4px"></p><div class="comparison"><div class="kicker">Against these five shots</div><p id="comparison"></p></div><form id="dose-settings" class="dose-settings"><h3>Coffee dose</h3><p>Brew ratio is dry coffee in : espresso out. For example, 18g in and 36g out is 1:2.</p><label for="default-coffee-dose">Recipe default (g)<input id="default-coffee-dose" type="number" min="0.1" max="50" step="0.1" inputmode="decimal" placeholder="Enter your usual dose"></label><label for="shot-coffee-dose">This shot (g)<input id="shot-coffee-dose" type="number" min="0.1" max="50" step="0.1" inputmode="decimal" placeholder="Use recipe default"></label><div><button type="submit">Save coffee dose</button><button id="use-default-dose" type="button">Use default for this shot</button></div><p class="ratio-note" role="status"></p><small id="dose-storage-note">Saved on this device. The machine reports beverage yield, not dry coffee dose.</small><a href="https://home.lamarzoccousa.com/using-espresso-brew-ratios/" target="_blank" rel="noopener">About espresso ratios ↗</a></form></aside></div>
     </section>
     <section id="inside" class="panel" role="tabpanel" aria-labelledby="tab-inside" hidden>
       <div class="inside-layout">
@@ -92,7 +92,7 @@
     <section id="grinder" class="panel" role="tabpanel" aria-labelledby="tab-grinder" hidden>
       <div class="grinder-layout">
         <section class="block grinder-advice">
-          <div class="section-head"><div><div class="kicker">Next shot</div><h2>Dialling in.</h2></div><small id="grinder-stats" style="color:var(--muted);font-size:10px;text-align:right"></small></div>
+          <div class="section-head"><div><div class="kicker">Next shot</div><h2>Dialling in.</h2></div><div class="grinder-meta"><small id="grinder-stats"></small><small id="bridge-state"></small></div></div>
           <p id="advice-headline" class="advice-headline">—</p>
           <p id="advice-detail" class="advice-detail"></p>
           <div id="advice-metrics" class="advice-metrics" hidden></div>
@@ -101,12 +101,13 @@
 
         <aside class="block">
           <div class="section-head"><div><div class="kicker">What you are aiming for</div><h3>Targets</h3></div></div>
-          <form id="target-form" class="grinder-form">
+          <p id="targets-readonly" class="grinder-note targets-readonly" data-visitor></p>
+          <form id="target-form" class="grinder-form" data-owner hidden>
             <label>Brew ratio <span>1 : x</span>
-              <input id="target-ratio" type="number" step="0.05" min="1" max="5" inputmode="decimal">
+              <input id="target-ratio" type="number" step="0.05" min="0.5" max="6" inputmode="decimal">
             </label>
             <label>Shot time <span>sec</span>
-              <input id="target-time" type="number" step="1" min="10" max="60" inputmode="numeric">
+              <input id="target-time" type="number" step="1" min="5" max="120" inputmode="numeric">
             </label>
             <button type="submit" class="action">Save targets</button>
             <p id="target-note" class="grinder-note">Dose and yield are read from the machines; you only set what you are aiming for.</p>
@@ -130,15 +131,27 @@
           </div>
           <div class="kicker" style="margin-top:20px">On deck</div>
           <ul id="bag-ondeck" class="bag-list"></ul>
-          <form id="bag-form" class="grinder-form bag-form">
+          <p id="bag-note" class="grinder-note" data-owner hidden aria-live="polite"></p>
+
+          <form id="bag-form" class="grinder-form bag-form" data-owner hidden>
             <div class="kicker">Log a bag you have bought</div>
             <label>Name <input name="name" type="text" required maxlength="80" placeholder="Sey Ethiopia Gelgelu"></label>
             <label>Roaster <input name="roaster" type="text" maxlength="60" placeholder="Sey"></label>
             <label>Roast date <input name="roast_date" type="date"></label>
-            <label>Notes <input name="notes" type="text" maxlength="120" placeholder="washed, floral"></label>
+            <label>Notes <input name="notes" type="text" maxlength="200" placeholder="washed, floral"></label>
             <button type="submit" class="action">Add to the shelf</button>
-            <p id="grinder-sync" class="grinder-note"></p>
           </form>
+
+          <div class="owner-bar">
+            <button type="button" id="owner-unlock" class="quiet" data-visitor>Owner? Unlock editing</button>
+            <button type="button" id="owner-lock" class="quiet" data-owner hidden>Lock editing on this device</button>
+            <form id="token-form" class="grinder-form" hidden>
+              <input name="username" type="text" value="owner" autocomplete="username" hidden>
+              <label>Access token <input name="token" type="password" autocomplete="current-password" required></label>
+              <button type="submit" class="action">Unlock</button>
+              <p id="token-note" class="grinder-note" aria-live="polite">Kept in this browser only. It authorises edits to beans and targets.</p>
+            </form>
+          </div>
         </aside>
       </div>
     </section>

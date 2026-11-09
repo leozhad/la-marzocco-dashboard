@@ -1,86 +1,64 @@
-/* Grinder tab: dial-in advice, grind history, and the bag shelf.
+/* Grinder tab: dial-in advice, grind history, and the bean shelf.
  *
- * Bags and targets are held in a small store so that moving them from this browser
- * to the token-protected API is a change to `store` alone and nothing else. Until
- * that exists, edits live in localStorage on this device, and the page says so
- * rather than implying they are synced.
+ * The site is public, so it has two modes:
+ *   - Visitors see the advice, the grind history and the shelf, read-only.
+ *   - The owner unlocks editing once with the write token (kept in this browser's
+ *     localStorage). Edits then go to /api/log, which validates and stores them, and
+ *     the collector folds them into the next published snapshot.
  *
- * The grind suggestion itself is always computed server-side, in the collector, from
- * the full joined history. The browser only displays it. That keeps one implementation
- * of the model rather than a JS copy that can drift from the Python one.
+ * Every owner edit fetches the current server state first and applies the change to
+ * that, so a stale tab cannot overwrite a bag added from another device.
+ *
+ * The grind suggestion is computed server-side in the collector; this module only
+ * displays it, so there is one implementation of the model.
  */
 
-const KEY = 'espresso.grinder.v1';
+const TOKEN_KEY = 'espresso.grinder.token';
+const API = '/api/log';
 const DEFAULT_TARGETS = { ratio: 2.0, time_s: 28 };
 
-const num = (v, digits = 2) =>
-  Number.isFinite(v) ? v.toFixed(digits) : '—';
+const num = (v, digits = 2) => (Number.isFinite(v) ? v.toFixed(digits) : '—');
 const mm = v => (Number.isFinite(v) ? `${v.toFixed(3)} mm` : '—');
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
-/* ---- store ---------------------------------------------------------------- */
+let state = { bags: [], targets: { ...DEFAULT_TARGETS }, owner: false };
 
-export function loadStore() {
-  let local = {};
-  try {
-    local = JSON.parse(localStorage.getItem(KEY) || '{}');
-  } catch {
-    local = {};
-  }
-  return { bags: local.bags || [], targets: { ...DEFAULT_TARGETS, ...(local.targets || {}) } };
-}
+/** The bags currently in view, for the brew log's Beans column. */
+export const grinderBags = () => state.bags;
 
-function saveStore(state) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(state));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/* Merge server and local bags BY ID rather than choosing one side.
- *
- * Picking a side was a bug: with any server bags present, a bag just added here was
- * written to storage and then dropped on the next render, and "put in grinder" had
- * no visible effect. Local entries are pending edits, so they win per id and
- * local-only bags are appended. Once the write API exists the server becomes
- * authoritative and this overlay naturally empties, because every local edit will
- * have been echoed back by the server. */
-export function mergeState(serverGrinder, local) {
-  const server = serverGrinder || {};
-  const byId = new Map((server.bags || []).map(b => [b.id, b]));
-  const pending = [];
-  for (const bag of local.bags || []) {
-    if (byId.has(bag.id)) byId.set(bag.id, { ...byId.get(bag.id), ...bag });
-    else { byId.set(bag.id, bag); pending.push(bag.id); }
-  }
-  return {
-    bags: [...byId.values()],
-    targets: { ...(server.targets || {}), ...local.targets },
-    pending,
-  };
-}
+/* ---- pure helpers (tested) -------------------------------------------------- */
 
 export const newId = () =>
   `bag-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-/* Opening a bag finishes whichever was active. Mirrors advisor.open_bag so the two
- * agree about what "active" means. */
+/* Opening a bag finishes whichever was active. Mirrors advisor.open_bag. */
 export function openBag(bags, id, when = Date.now() / 1000) {
   return bags.map(bag => {
-    if (bag.id === id) return { ...bag, status: 'active', opened_utc: bag.opened_utc ?? when };
-    if (bag.status === 'active') return { ...bag, status: 'finished', finished_utc: when };
+    if (bag.id === id) return { ...bag, status: 'active', opened_utc: bag.opened_utc ?? Math.floor(when) };
+    if (bag.status === 'active') return { ...bag, status: 'finished', finished_utc: Math.floor(when) };
     return bag;
   });
 }
 
-/* Which bag was in the grinder at a given moment.
- *
- * Resolved by opened_utc rather than by current status, so a shot from last month
- * stays attributed to the beans that actually produced it instead of being
- * reassigned to whatever is in the grinder today. Mirrors advisor.active_bag_at. */
+export function addBag(bags, fields, when = Date.now() / 1000) {
+  const clean = Object.fromEntries(
+    Object.entries(fields).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])
+      .filter(([, v]) => v !== '' && v !== undefined && v !== null));
+  if (!clean.name) throw new Error('A bag needs a name.');
+  return [...bags, { id: newId(), status: 'on_deck', acquired_utc: Math.floor(when), ...clean }];
+}
+
+/* Only bags still on deck can be removed: an opened bag carries shot history. */
+export function removeBag(bags, id) {
+  const bag = bags.find(b => b.id === id);
+  if (!bag) return bags;
+  if (bag.status !== 'on_deck') throw new Error('Only bags still on deck can be removed.');
+  return bags.filter(b => b.id !== id);
+}
+
+/* Which bag was in the grinder at a moment. Resolved by opened_utc, not by current
+ * status, so old shots keep the beans that actually produced them. */
 export function activeBagAt(bags, utc) {
   const opened = (bags || [])
     .filter(b => b.opened_utc && b.opened_utc <= utc)
@@ -88,10 +66,8 @@ export function activeBagAt(bags, utc) {
   return opened.length ? opened[opened.length - 1] : null;
 }
 
-/* Bag label for a shot, given the epoch-ms timestamp the machine reports. */
 export function bagForShot(bags, shotTimeMs) {
-  if (!Number.isFinite(shotTimeMs)) return null;
-  return activeBagAt(bags, shotTimeMs / 1000);
+  return Number.isFinite(shotTimeMs) ? activeBagAt(bags, shotTimeMs / 1000) : null;
 }
 
 export function daysOffRoast(bag, now = Date.now() / 1000) {
@@ -101,19 +77,64 @@ export function daysOffRoast(bag, now = Date.now() / 1000) {
   return Math.floor((now * 1000 - roasted) / 86400000);
 }
 
-/* ---- rendering ------------------------------------------------------------ */
+export function ago(utc, now = Date.now() / 1000) {
+  if (!Number.isFinite(utc)) return 'never';
+  const s = Math.max(0, now - utc);
+  if (s < 90) return 'just now';
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
 
-function renderAdvice(root, advice, targets) {
+/* ---- token and API ------------------------------------------------------------ */
+
+const readToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } };
+const writeToken = t => { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } };
+
+async function api(method, body) {
+  const token = readToken();
+  if (!token) return { ok: false, status: 401, data: null };
+  try {
+    const response = await fetch(API, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+    });
+    let data = null;
+    try { data = await response.json(); } catch { /* empty body */ }
+    return { ok: response.ok, status: response.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  }
+}
+
+const apiError = r => (r.status === 0 ? 'Could not reach the server. Nothing was saved.'
+  : r.status === 401 ? 'Your access token was not accepted. Unlock again.'
+    : r.data?.error ? `Not saved: ${r.data.error}.` : `Not saved (error ${r.status}).`);
+
+/* ---- rendering ---------------------------------------------------------------- */
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+function renderAdvice(root, grinder) {
+  const advice = grinder?.advice;
   const headline = root.querySelector('#advice-headline');
   const detail = root.querySelector('#advice-detail');
   const caveats = root.querySelector('#advice-caveats');
   const metrics = root.querySelector('#advice-metrics');
 
-  if (!advice) {
-    headline.textContent = 'Waiting for the bridge';
+  if (!grinder?.available || !advice) {
+    headline.textContent = grinder?.available === false ? 'Grinder data unavailable' : 'Waiting for the bridge';
     headline.dataset.status = 'insufficient_data';
-    detail.textContent =
-      'Grind data appears once the bridge is running and has paired a grind with the shot it produced.';
+    detail.textContent = grinder?.available === false
+      ? 'The grinder history could not be read at the last collection. It will retry automatically.'
+      : 'Advice appears once the bridge has paired a grind with the shot it produced.';
     caveats.replaceChildren();
     metrics.hidden = true;
     return;
@@ -122,205 +143,224 @@ function renderAdvice(root, advice, targets) {
   headline.textContent = advice.headline || '—';
   headline.dataset.status = advice.status || '';
   detail.textContent = advice.detail || '';
-
   /* Caveats are shown, never hidden: they are how you judge whether to trust the
    * number above them. */
-  caveats.replaceChildren(
-    ...(advice.caveats || []).map(text => {
-      const li = document.createElement('li');
-      li.textContent = text;
-      return li;
-    })
-  );
+  caveats.replaceChildren(...(advice.caveats || []).map(text => el('li', text)));
 
   metrics.hidden = false;
+  const t = state.targets;
   const pairs = [
     ['Flow now', `${num(advice.observed_flow)} g/s`, `${num(advice.observed_time_s, 0)} s`],
-    ['Flow target', `${num(advice.target_flow)} g/s`,
-      `${num(advice.target_time_s ?? targets.time_s, 0)} s at 1:${num(targets.ratio, 1)}`],
+    ['Flow target', `${num(advice.target_flow)} g/s`, `${num(advice.target_time_s ?? t.time_s, 0)} s at 1:${num(t.ratio, 1)}`],
     ['Setting now', mm(advice.current_mm), `${advice.shots_used || 0} shot(s) used`],
     ['Suggested', mm(advice.suggested_mm),
-      Number.isFinite(advice.delta_mm)
-        ? `${advice.delta_mm >= 0 ? '+' : ''}${advice.delta_mm.toFixed(3)} mm`
-        : 'no change yet'],
+      Number.isFinite(advice.delta_mm) ? `${advice.delta_mm >= 0 ? '+' : ''}${advice.delta_mm.toFixed(3)} mm` : 'no change yet'],
   ];
   metrics.replaceChildren(...pairs.map(([label, value, note]) => {
-    const cell = document.createElement('div');
-    const strong = document.createElement('strong');
-    strong.textContent = value;
-    const span = document.createElement('span');
-    span.textContent = label;
-    const small = document.createElement('small');
-    small.textContent = note;
-    cell.append(strong, span, small);
+    const cell = el('div');
+    cell.append(el('strong', value), el('span', label), el('small', note));
     return cell;
   }));
 }
 
-function renderGrinds(root, grinds, bags) {
+function renderGrinds(root, grinds) {
   const body = root.querySelector('#grind-rows');
   if (!grinds?.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 5;
-    td.textContent = 'No grinds recorded yet.';
-    td.style.color = 'var(--muted)';
-    tr.append(td);
+    const tr = el('tr'); const td = el('td', 'No grinds recorded yet.');
+    td.colSpan = 5; td.style.color = 'var(--muted)'; tr.append(td);
     body.replaceChildren(tr);
     return;
   }
-  const byId = new Map(bags.map(b => [b.id, b]));
-  body.replaceChildren(...grinds.slice(0, 12).map(g => {
-    const tr = document.createElement('tr');
+  const byId = new Map(state.bags.map(b => [b.id, b]));
+  body.replaceChildren(...grinds.map(g => {
+    const tr = el('tr');
     const when = new Date(g.observed_utc * 1000);
-    const miss = Number.isFinite(g.measured_g) && Number.isFinite(g.target_g)
-      ? g.measured_g - g.target_g : null;
-    const bag = byId.get(g.bag);
+    const miss = Number.isFinite(g.measured_g) && Number.isFinite(g.target_g) ? g.measured_g - g.target_g : null;
+    const bag = byId.get(g.bag) || activeBagAt(state.bags, g.observed_utc);
     const cells = [
-      [`${dayFormat.format(when)}`, clockFormat.format(when)],
-      [Number.isFinite(g.measured_g) ? `${num(g.measured_g, 2)} g` : 'not weighed',
+      [dayFormat.format(when), clockFormat.format(when)],
+      [Number.isFinite(g.measured_g) ? `${num(g.measured_g)} g` : 'not weighed',
         miss === null ? '' : `${miss >= 0 ? '+' : ''}${miss.toFixed(2)} g vs target`],
-      [Number.isFinite(g.grind_s) ? `${num(g.grind_s, 2)} s` : '—', ''],
+      [Number.isFinite(g.grind_s) ? `${num(g.grind_s)} s` : '—', ''],
       [mm(g.disc_mm), g.disc_mm ? '' : 'not recorded'],
       [bag?.name || '—', `recipe ${g.recipe ?? '—'}`],
     ];
     for (const [main, sub] of cells) {
-      const td = document.createElement('td');
-      td.textContent = main;
-      if (sub) {
-        const small = document.createElement('small');
-        small.textContent = sub;
-        td.append(small);
-      }
+      const td = el('td', main);
+      if (sub) td.append(el('small', sub));
       tr.append(td);
     }
     return tr;
   }));
 }
 
-function renderBags(root, bags, onOpen) {
-  const active = bags.find(b => b.status === 'active');
-  const onDeck = bags.filter(b => b.status === 'on_deck');
+function renderBags(root, actions) {
+  const active = state.bags.find(b => b.status === 'active');
+  const onDeck = state.bags.filter(b => b.status === 'on_deck');
 
   const current = root.querySelector('#bag-current');
+  current.replaceChildren();
   if (active) {
     const age = daysOffRoast(active);
-    current.replaceChildren();
-    const name = document.createElement('strong');
-    name.textContent = active.name;
-    const meta = document.createElement('p');
-    meta.textContent = [
-      active.roaster,
+    current.append(el('strong', active.name), el('p', [active.roaster,
       active.roast_date ? `roasted ${active.roast_date}` : null,
-      age === null ? null : `${age} day${age === 1 ? '' : 's'} off roast`,
-    ].filter(Boolean).join(' · ');
-    current.append(name, meta);
-    if (active.notes) {
-      const notes = document.createElement('p');
-      notes.textContent = active.notes;
-      current.append(notes);
-    }
+      age === null ? null : `${age} day${age === 1 ? '' : 's'} off roast`].filter(Boolean).join(' · ')));
+    if (active.notes) current.append(el('p', active.notes));
   } else {
     current.textContent = 'Nothing marked as in the grinder.';
   }
 
   const list = root.querySelector('#bag-ondeck');
   if (!onDeck.length) {
-    const li = document.createElement('li');
-    li.className = 'bag-empty';
-    li.textContent = 'Nothing on deck. Log a bag when you buy it, while the label is still on it.';
-    list.replaceChildren(li);
+    list.replaceChildren(el('li', state.owner
+      ? 'Nothing on deck. Log a bag when you buy it, while the label is still on it.'
+      : 'Nothing on deck.', 'bag-empty'));
     return;
   }
   list.replaceChildren(...onDeck.map(bag => {
-    const li = document.createElement('li');
-    const info = document.createElement('div');
-    const name = document.createElement('strong');
-    name.textContent = bag.name;
-    const meta = document.createElement('small');
+    const li = el('li');
+    const info = el('div');
     const age = daysOffRoast(bag);
-    meta.textContent = [
-      bag.roaster,
+    info.append(el('strong', bag.name), el('small', [bag.roaster,
       bag.roast_date ? `roasted ${bag.roast_date}` : 'no roast date',
-      age === null ? null : `${age}d old`,
-    ].filter(Boolean).join(' · ');
-    info.append(name, meta);
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = 'Put in grinder';
-    button.addEventListener('click', () => onOpen(bag.id));
-    li.append(info, button);
+      age === null ? null : `${age}d old`].filter(Boolean).join(' · ')));
+    li.append(info);
+    if (state.owner) {
+      const buttons = el('div', null, 'bag-actions');
+      const open = el('button', 'Put in grinder'); open.type = 'button';
+      open.addEventListener('click', () => actions.open(bag.id));
+      const remove = el('button', 'Remove', 'quiet'); remove.type = 'button';
+      remove.setAttribute('aria-label', `Remove ${bag.name}`);
+      remove.addEventListener('click', () => actions.remove(bag.id));
+      buttons.append(open, remove);
+      li.append(buttons);
+    }
     return li;
   }));
 }
 
-/* ---- wiring --------------------------------------------------------------- */
+/* ---- wiring --------------------------------------------------------------------- */
 
-export function initGrinder(root, data) {
+export function initGrinder(root, getData, { onChange = () => {} } = {}) {
   if (!root) return () => {};
-  let local = loadStore();
+  const note = (sel, text) => { const n = root.querySelector(sel); if (n) n.textContent = text; };
 
-  const render = () => {
-    const grinder = data.grinder;
-    const state = mergeState(grinder, local);
+  const adopt = server => {
+    if (Array.isArray(server?.bags)) state.bags = server.bags;
+    if (server?.targets) state.targets = { ...DEFAULT_TARGETS, ...server.targets };
+  };
 
-    root.querySelector('#grinder-sync').textContent = state.pending.length
-      ? `${state.pending.length} bag(s) saved in this browser only, on this device.`
-      : 'Bags are saved in this browser only, on this device.';
+  const render = (notify = false) => {
+    const grinder = getData().grinder;
+    if (!state.owner) adopt(grinder);
 
-    renderAdvice(root, grinder?.advice, state.targets);
-    renderGrinds(root, grinder?.recent_grinds, state.bags);
-    renderBags(root, state.bags, id => {
-      // Persist the whole merged list: a status change can affect a server-side bag
-      // (the one being finished), which must survive the next render.
-      local.bags = openBag(state.bags, id);
-      saveStore(local);
-      render();
-    });
+    root.querySelectorAll('[data-owner]').forEach(n => { n.hidden = !state.owner; });
+    root.querySelectorAll('[data-visitor]').forEach(n => { n.hidden = state.owner; });
 
+    const bridge = root.querySelector('#bridge-state');
+    if (grinder?.available) {
+      bridge.textContent = grinder.bridge_online
+        ? `Bridge online · last seen ${ago(grinder.bridge_last_seen_utc)}`
+        : `Bridge offline · last seen ${ago(grinder.bridge_last_seen_utc)}`;
+      bridge.dataset.online = String(Boolean(grinder.bridge_online));
+    } else {
+      bridge.textContent = ''; delete bridge.dataset.online;
+    }
+
+    root.querySelector('#grinder-stats').textContent = grinder?.available
+      ? [grinder.shots_total ? `${grinder.shots_total.toLocaleString()} grinds` : null,
+        Number.isFinite(grinder.kg_ground) ? `${num(grinder.kg_ground, 1)} kg` : null,
+        Number.isFinite(grinder.dose_within_02g_pct) ? `${grinder.dose_within_02g_pct}% within 0.2 g` : null]
+        .filter(Boolean).join(' · ')
+      : '';
+
+    renderAdvice(root, grinder);
+    renderGrinds(root, grinder?.recent_grinds);
+    renderBags(root, actions);
+
+    note('#targets-readonly', `Aiming for 1:${num(state.targets.ratio, 2)} in ${num(state.targets.time_s, 0)} s.`);
     const ratio = root.querySelector('#target-ratio');
     const time = root.querySelector('#target-time');
     if (document.activeElement !== ratio) ratio.value = state.targets.ratio;
     if (document.activeElement !== time) time.value = state.targets.time_s;
-
-    const stats = root.querySelector('#grinder-stats');
-    stats.textContent = grinder
-      ? `${grinder.shots_total?.toLocaleString() ?? '—'} grinds · ${num(grinder.kg_ground, 1)} kg · `
-        + `${grinder.dose_within_02g_pct ?? '—'}% within 0.2 g of target`
-      : 'No grinder data in this snapshot.';
+    if (notify) onChange();
   };
 
-  root.querySelector('#bag-form').addEventListener('submit', event => {
+  /* Fetch fresh, apply, write. Keeps two devices from overwriting each other. */
+  async function mutateBags(change, okMessage) {
+    const fresh = await api('GET');
+    if (!fresh.ok) { note('#bag-note', apiError(fresh)); if (fresh.status === 401) lock(); return; }
+    adopt(fresh.data);
+    let next;
+    try { next = change(state.bags); } catch (error) { note('#bag-note', error.message); return; }
+    const saved = await api('POST', { bags: next });
+    if (!saved.ok) { note('#bag-note', apiError(saved)); return; }
+    adopt(saved.data);
+    note('#bag-note', okMessage);
+    render(true);
+  }
+
+  const actions = {
+    open: id => mutateBags(bags => openBag(bags, id), 'In the grinder. Shots from now on count against this bag.'),
+    remove: id => mutateBags(bags => removeBag(bags, id), 'Removed.'),
+  };
+
+  async function unlock(token) {
+    writeToken(token);
+    const r = await api('GET');
+    if (!r.ok) {
+      writeToken('');
+      note('#token-note', r.status === 0 ? 'Could not reach the server.' : 'That token was not accepted.');
+      return false;
+    }
+    state.owner = true;
+    adopt(r.data);
+    note('#token-note', '');
+    render(true);
+    return true;
+  }
+
+  function lock() {
+    writeToken('');
+    state.owner = false;
+    render(true);
+  }
+
+  root.querySelector('#owner-unlock').addEventListener('click', () => {
+    const form = root.querySelector('#token-form');
+    form.hidden = !form.hidden;
+    if (!form.hidden) form.elements.token.focus();
+  });
+  root.querySelector('#token-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const form = event.target;
-    const name = form.elements.name.value.trim();
-    if (!name) return;
-    local.bags = [...local.bags, {
-      id: newId(),
-      name,
-      roaster: form.elements.roaster.value.trim() || undefined,
-      roast_date: form.elements.roast_date.value || undefined,
-      notes: form.elements.notes.value.trim() || undefined,
-      status: 'on_deck',
-      acquired_utc: Date.now() / 1000,
-    }];
-    saveStore(local);
-    form.reset();
-    render();
+    const field = event.target.elements.token;
+    if (await unlock(field.value.trim())) { field.value = ''; event.target.hidden = true; }
+  });
+  root.querySelector('#owner-lock').addEventListener('click', lock);
+
+  root.querySelector('#bag-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const f = event.target.elements;
+    const fields = { name: f.name.value, roaster: f.roaster.value, roast_date: f.roast_date.value, notes: f.notes.value };
+    await mutateBags(bags => addBag(bags, fields), `Added ${fields.name.trim()} to the shelf.`);
+    if (root.querySelector('#bag-note').textContent.startsWith('Added')) event.target.reset();
   });
 
-  root.querySelector('#target-form').addEventListener('submit', event => {
+  root.querySelector('#target-form').addEventListener('submit', async event => {
     event.preventDefault();
     const ratio = root.querySelector('#target-ratio').valueAsNumber;
-    const time = root.querySelector('#target-time').valueAsNumber;
-    if (!(ratio > 0.5 && ratio < 6) || !(time > 5 && time < 120)) return;
-    local.targets = { ratio, time_s: time };
-    saveStore(local);
-    root.querySelector('#target-note').textContent =
-      'Saved. The suggestion is recalculated server-side at the next collection.';
-    render();
+    const time_s = root.querySelector('#target-time').valueAsNumber;
+    if (!(ratio >= 0.5 && ratio <= 6) || !(time_s >= 5 && time_s <= 120)) {
+      note('#target-note', 'Ratio must be 0.5–6 and time 5–120 seconds.'); return;
+    }
+    const r = await api('POST', { targets: { ratio, time_s } });
+    if (!r.ok) { note('#target-note', apiError(r)); if (r.status === 401) lock(); return; }
+    adopt(r.data);
+    note('#target-note', 'Saved. The suggestion updates at the next collection, within five minutes.');
+    render(true);
   });
 
   render();
-  return render;
+  if (readToken()) unlock(readToken());
+  return () => render(false);
 }

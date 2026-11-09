@@ -27,6 +27,7 @@ import asyncio
 from jinja2 import Template
 
 # Import the La Marzocco client
+import grinder_feed
 from pylamarzocco import LaMarzoccoCloudClient
 from pylamarzocco.const import CUSTOMER_APP_URL, WidgetType
 from pylamarzocco.models import ThingStatistics
@@ -582,6 +583,11 @@ class LaMarzoccoDashboard:
             # Collect machine data
             machine_data = await self.collect_machine_data()
             logger.info(f"Collected data for machine: {machine_data['machine_info']['name']}")
+
+            # Grinder data: persists shot history always, and publishes the grinder
+            # section only when the feature flag is on. attach() never raises, so a
+            # problem there can cost the grinder section but never this page.
+            machine_data = grinder_feed.attach(machine_data)
             
             # Check if machine data has actually changed (excluding timestamp)
             normalized_data = self.normalize_machine_data_for_comparison(machine_data)

@@ -22,6 +22,16 @@ Parameters:
       - staging
       - production
   
+  GrinderFeatureEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Feature flag for the grinder integration. While 'false', shot history is still
+      persisted but nothing grinder-related appears on the site. The deploy pipeline
+      does not override this parameter, so the committed Default is what every deploy
+      applies: flip it by changing the Default here and merging to main.
+
   LaMarzoccoSecretName:
     Type: String
     Description: Name of the Secrets Manager secret containing La Marzocco credentials
@@ -522,10 +532,14 @@ Resources:
                 Action:
                   - s3:ListBucket
                 Resource: !GetAtt DashboardBucket.Arn
-              # Read the espresso log so the collector can compute grind advice.
-              # GetItem only: the collector never writes bags or targets.
+              # Espresso log: read bags, targets, grinds and shot history to compute
+              # advice, and PutItem to persist shots (the La Marzocco cloud only
+              # exposes the latest five). The collector never writes bags or targets.
               - Effect: Allow
-                Action: dynamodb:GetItem
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
                 Resource: !GetAtt EspressoLogTable.Arn
               - Effect: Allow
                 Action:
@@ -581,6 +595,7 @@ Resources:
               }
       Environment:
         Variables:
+          GRINDER_FEATURE_ENABLED: !Ref GrinderFeatureEnabled
           LOG_TABLE_NAME: !Ref EspressoLogTable
           S3_BUCKET_NAME: !Ref DashboardBucket
           LAMARZOCCO_SECRET_NAME: !Ref LaMarzoccoSecretName
@@ -658,6 +673,19 @@ Resources:
         PasswordLength: 48
         ExcludePunctuation: true
 
+  # A second, separate token for the Raspberry Pi bridge. The API lets it write
+  # only grinds and status, so a compromised Pi cannot touch bags or targets.
+  EspressoBridgeToken:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ProjectName}-bridge-token'
+      Description: Bearer token for the grinder bridge (grinds and status only)
+      GenerateSecretString:
+        SecretStringTemplate: '{}'
+        GenerateStringKey: token
+        PasswordLength: 48
+        ExcludePunctuation: true
+
   EspressoLogFunctionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -684,7 +712,9 @@ Resources:
                 Resource: !GetAtt EspressoLogTable.Arn
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Ref EspressoLogToken
+                Resource:
+                  - !Ref EspressoLogToken
+                  - !Ref EspressoBridgeToken
 
   EspressoLogLogGroup:
     Type: AWS::Logs::LogGroup
@@ -706,6 +736,7 @@ Resources:
         Variables:
           TABLE_NAME: !Ref EspressoLogTable
           TOKEN_SECRET_NAME: !Ref EspressoLogToken
+          BRIDGE_TOKEN_SECRET_NAME: !Ref EspressoBridgeToken
       Code:
         ZipFile: |
           def handler(event, context):
@@ -836,3 +867,11 @@ Outputs:
   EspressoLogEndpoint:
     Description: Write API, reached same-origin through CloudFront
     Value: !Sub 'https://${DomainName}/api/log'
+
+  EspressoBridgeTokenSecret:
+    Description: Secrets Manager secret holding the bridge token (grinds and status only)
+    Value: !Ref EspressoBridgeToken
+
+  GrinderFeature:
+    Description: Whether the grinder integration is shown on the site
+    Value: !Ref GrinderFeatureEnabled

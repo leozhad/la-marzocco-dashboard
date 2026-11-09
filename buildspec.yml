@@ -21,6 +21,7 @@ phases:
       - cp src/lambda_function.py lambda-package/
       # advisor.py is imported by the collector to compute the grind suggestion.
       - cp src/advisor.py lambda-package/
+      - cp src/grinder_feed.py lambda-package/
       - cp -R web lambda-package/web
       - cd lambda-package
       - pip install -r ../requirements.txt -t .

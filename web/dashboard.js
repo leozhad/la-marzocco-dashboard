@@ -1,7 +1,7 @@
 import { createMatrix } from './matrix.js';
 import { DEFAULT_COFFEE_DOSE_G, doseForShot, ratioLabel, validDose } from './espresso-ratio.mjs';
 import { MACHINE_SETUP } from './machine-setup.mjs';
-import { bagForShot, daysOffRoast, initGrinder, loadStore, mergeState } from './grinder.mjs';
+import { bagForShot, daysOffRoast, grinderBags, initGrinder } from './grinder.mjs';
 
 let data = JSON.parse(document.getElementById('machine-data').textContent);
 let selectedTime = data.recent_shots?.[0]?.time;
@@ -31,17 +31,29 @@ const number = value => Number.isFinite(value) ? value.toLocaleString(undefined,
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 const date = value => value && Number.isFinite(new Date(value).getTime()) ? dateFormat.format(new Date(value)) : 'Not reported';
+// Grinder feature flag, published by the collector. When it is off, everything
+// grinder-related is removed from the DOM rather than hidden, so there is no
+// focusable-but-invisible tab for keyboard navigation to land on.
+const GRINDER = Boolean(data.features?.grinder);
+if (!GRINDER) {
+  ['tab-grinder', 'grinder', 'beans-col'].forEach(id => document.getElementById(id)?.remove());
+  document.querySelectorAll('.shot-beans').forEach(node => node.remove());
+}
 const tabs = [...document.querySelectorAll('[data-tab]')];
 let renderGrinderTab = () => {};
-// Grinder tab. initGrinder returns its own render fn, called from render() so the
-// tab follows every data refresh like the rest of the page.
-renderGrinderTab = initGrinder(document.getElementById('grinder'), data);
+// Grinder tab. initGrinder returns its own render fn, called from render() so the tab
+// follows every data refresh. onChange re-renders the brew log after an owner edit,
+// since opening a bag changes which beans the Beans column shows.
+if (GRINDER) {
+  renderGrinderTab = initGrinder(document.getElementById('grinder'), () => data,
+    { onChange: () => renderShots() });
+}
 const machineKey = () => data.machine_info?.serial_number || 'linea-mini';
 const currentDose = shot => doseForShot(recipe, machineKey(), shot?.time);
 const shotRatio = shot => ratioLabel(shot?.dose_value, currentDose(shot).grams);
 /* Beans for a shot. Uses the same merged bag list the Grinder tab shows, so the
  * brew log and the grinder never disagree about which beans were in use. */
-const shotBag = shot => bagForShot(mergeState(data.grinder, loadStore()).bags, shot?.time);
+const shotBag = shot => (GRINDER ? bagForShot(grinderBags(), shot?.time) : null);
 
 function saveRecipe() {
   try {
@@ -262,7 +274,7 @@ function renderShots() {
     });
     cell.append(control); row.append(cell);
     const bag = shotBag(shot);
-    [`${number(shot.extraction_seconds)}s`, `${number(shot.dose_value)}g`, shotRatio(shot), bag?.name || '—', `${number(shot.target_temperature_f)}°F`].forEach((text, cellIndex) => {
+    [`${number(shot.extraction_seconds)}s`, `${number(shot.dose_value)}g`, shotRatio(shot), ...(GRINDER ? [bag?.name || '—'] : []), `${number(shot.target_temperature_f)}°F`].forEach((text, cellIndex) => {
       const td = document.createElement('td'); td.textContent = text; row.append(td);
       if (cellIndex === 2) {
         const dose = currentDose(shot);
@@ -270,7 +282,7 @@ function renderShots() {
         source.textContent = dose.grams ? `${number(dose.grams)}g ${dose.source === 'recipe default' ? 'default' : 'dose'}` : 'Dose needed';
         td.append(source);
       }
-      if (cellIndex === 3 && bag) {
+      if (GRINDER && cellIndex === 3 && bag) {
         const age = daysOffRoast(bag, shot.time / 1000);
         const sub = document.createElement('small');
         sub.textContent = age === null ? (bag.roaster || '') : `${age}d off roast`;
