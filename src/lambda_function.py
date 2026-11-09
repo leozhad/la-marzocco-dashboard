@@ -27,6 +27,7 @@ import asyncio
 from jinja2 import Template
 
 # Import the La Marzocco client
+import grinder_feed
 from pylamarzocco import LaMarzoccoCloudClient
 from pylamarzocco.const import CUSTOMER_APP_URL, WidgetType
 from pylamarzocco.models import ThingStatistics
@@ -46,6 +47,11 @@ def frontend_bundle():
     hasher = hashlib.sha256()
     for path in sorted(directory.rglob("*")):
         if not path.is_file() or path.name == "index.html":
+            continue
+        # With the grinder feature off, its module is not published at all, so the
+        # CDN holds nothing for it. The flag is fixed for the life of a deploy, so
+        # this cached bundle stays consistent with the rendered page.
+        if path.name == "grinder.mjs" and not grinder_feed.feature_enabled():
             continue
         relative = path.relative_to(directory)
         if any(part.startswith(".") for part in relative.parts):
@@ -582,6 +588,11 @@ class LaMarzoccoDashboard:
             # Collect machine data
             machine_data = await self.collect_machine_data()
             logger.info(f"Collected data for machine: {machine_data['machine_info']['name']}")
+
+            # Grinder data: persists shot history always, and publishes the grinder
+            # section only when the feature flag is on. attach() never raises, so a
+            # problem there can cost the grinder section but never this page.
+            machine_data = grinder_feed.attach(machine_data)
             
             # Check if machine data has actually changed (excluding timestamp)
             normalized_data = self.normalize_machine_data_for_comparison(machine_data)

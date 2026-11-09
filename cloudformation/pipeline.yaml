@@ -388,6 +388,25 @@ Resources:
                                       print(f"{function_name} updated. New CodeSha256: {response.get('CodeSha256', 'Unknown')}")
                                   except lambda_client.exceptions.ResourceNotFoundException:
                                       print(f"{function_name} not found in this stack yet; skipping")
+                              
+                              # The espresso log write API is a separate function with
+                              # its own package. It is optional: a pipeline running
+                              # against a revision that predates it must not fail.
+                              log_api_path = os.path.join(temp_dir, 'log-api-package.zip')
+                              if os.path.exists(log_api_path):
+                                  with open(log_api_path, 'rb') as log_api_zip:
+                                      log_api_content = log_api_zip.read()
+                                  try:
+                                      log_response = lambda_client.update_function_code(
+                                          FunctionName='la-marzocco-dashboard-log-api',
+                                          ZipFile=log_api_content
+                                      )
+                                      print(f"Log API updated. New CodeSha256: {log_response.get('CodeSha256', 'Unknown')}")
+                                  except lambda_client.exceptions.ResourceNotFoundException:
+                                      print("Log API function does not exist yet; skipping. "
+                                            "It is created by the application stack.")
+                              else:
+                                  print("log-api-package.zip not present in this artifact; skipping.")
                           else:
                               # List available files for debugging
                               available_files = []
