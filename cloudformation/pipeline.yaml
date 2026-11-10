@@ -328,8 +328,13 @@ Resources:
           # lambda:SourceFunctionArn set, so the function could not start. KMS
           # authorises that through the key policy rather than an identity
           # Allow, which is why it worked until an explicit Deny was added.
-          # Leaving kms and logs out keeps Lambda's own plumbing untouched while
-          # still covering every permission that is worth stealing.
+          # Leaving kms out keeps Lambda's own plumbing untouched. Logs are
+          # split rather than exempted wholesale: reading them is the data
+          # exposure, since the collector's log carries shot detail, so
+          # FilterLogEvents is denied like any other read. CreateLogGroup,
+          # CreateLogStream and PutLogEvents stay out of the deny because they
+          # are how a function logs at all, and forging a log line is worth far
+          # less than a function that cannot start.
           - Sid: OnlyFromLambdaCode
             Effect: Deny
             Action:
@@ -342,6 +347,10 @@ Resources:
               - cloudfront:*
               - route53:*
               - acm:*
+              - logs:FilterLogEvents
+              - logs:GetLogEvents
+              - logs:StartQuery
+              - logs:GetQueryResults
             Resource: '*'
             Condition:
               'Null':
