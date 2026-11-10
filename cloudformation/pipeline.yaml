@@ -320,9 +320,28 @@ Resources:
           # the vector at the root instead: the trust policy can say whatever it
           # likes, because the boundary stops being permissive the moment the
           # caller is not a Lambda function.
+          #
+          # Scoped to the services this boundary actually grants, rather than
+          # '*'. Denying '*' broke the feed watchdog outright: Lambda decrypts a
+          # function's environment variables with the aws/lambda key under the
+          # execution role, before any function code runs and therefore without
+          # lambda:SourceFunctionArn set, so the function could not start. KMS
+          # authorises that through the key policy rather than an identity
+          # Allow, which is why it worked until an explicit Deny was added.
+          # Leaving kms and logs out keeps Lambda's own plumbing untouched while
+          # still covering every permission that is worth stealing.
           - Sid: OnlyFromLambdaCode
             Effect: Deny
-            Action: '*'
+            Action:
+              - s3:*
+              - dynamodb:*
+              - secretsmanager:*
+              - ses:*
+              - ssm:*
+              - bedrock:*
+              - cloudfront:*
+              - route53:*
+              - acm:*
             Resource: '*'
             Condition:
               'Null':
