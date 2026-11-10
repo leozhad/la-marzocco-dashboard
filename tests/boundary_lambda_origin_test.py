@@ -18,8 +18,12 @@ had and that was wrong:
                                     function in the account, so scoping to it
                                     still permitted reading other projects'
                                     environment variables
+  exemption bounded by context only the context is supplied by the caller, so
+                                    it can be claimed over an attacker's own
+                                    CMK, and left every other key reachable
 """
 import os
+import re
 import unittest
 
 import yaml
@@ -94,6 +98,57 @@ class BoundaryLambdaOriginTest(unittest.TestCase):
             'required: Lambda decrypts environment variables under the '
             'execution role before any function code runs. Anything else '
             'exempted is a permission a principal outside Lambda keeps.')
+
+    def test_the_exempt_decrypt_is_bounded_to_the_lambda_environment_key(self):
+        # Needed in addition to the context bound below, not instead of it: the
+        # encryption context is caller-supplied, so on its own it can be claimed
+        # over a key the caller controls. Proven by probe - an attacker CMK with
+        # a matching context is denied only while this statement exists.
+        kms = self.by_sid.get('KmsDecryptOnlyTheLambdaEnvironmentKey')
+        self.assertIsNotNone(
+            kms, 'without this, the encryption-context bound alone lets a '
+                 "caller decrypt under its own CMK by claiming this project's "
+                 'context, and reaches every other key in the account.')
+        self.assertEqual('Deny', kms.get('Effect'))
+        self.assertEqual(
+            ['kms:Decrypt'], _as_list(kms.get('Action')),
+            'kms:* here would leave every KMS action available on that key.')
+        self.assertEqual(FROM_LAMBDA_ONLY, kms.get('Condition'))
+        self.assertIsNone(
+            kms.get('Resource'),
+            'this has to be NotResource; with Resource it would deny the '
+            'init-time decrypt as well and stop functions starting.')
+        not_resource = _as_list(kms.get('NotResource'))
+        self.assertEqual(1, len(not_resource))
+        built = _tagged(not_resource[0], 'Sub')
+        self.assertIsNotNone(
+            built, 'the key ARN must be built with !Sub from the stack.')
+        for required in ('${AWS::Region}', '${AWS::AccountId}',
+                         '${LambdaEnvironmentKeyId}'):
+            self.assertIn(
+                required, built,
+                f'the ARN must derive {required} from the stack. Without the '
+                f'key id it degenerates to something like key/*, which permits '
+                f'every key in the account and is no bound at all.')
+        self.assertFalse(
+            built.rstrip().endswith('key/*'),
+            'key/* is every key in the account, which defeats this statement.')
+
+    def test_the_key_parameter_cannot_name_a_key_elsewhere(self):
+        spec = self.template['Parameters']['LambdaEnvironmentKeyId']
+        pattern = spec.get('AllowedPattern', '')
+        self.assertTrue(pattern, 'LambdaEnvironmentKeyId needs an AllowedPattern.')
+        compiled = re.compile(pattern)
+        self.assertIsNotNone(
+            compiled.fullmatch(str(spec['Default'])),
+            'the pattern rejects its own Default.')
+        for hostile in ['*', '?', '.*', '../x', 'alias/aws/lambda',
+                        'arn:aws:kms:us-east-1:111122223333:key/'
+                        'a2d3368a-c5ac-452d-9d37-a67938a7a3c4']:
+            self.assertIsNone(
+                compiled.fullmatch(hostile),
+                f'LambdaEnvironmentKeyId accepts {hostile!r}, which would let '
+                f'the exemption point at a key this project does not own.')
 
     def test_the_exempt_decrypt_is_bounded_to_our_own_functions(self):
         kms = self.by_sid.get('KmsDecryptOnlyOurOwnEnvironmentVariables')

@@ -41,6 +41,20 @@ Parameters:
       ses:SendEmail to this identity, so a compromised application role cannot
       send mail as any other verified identity in the account.
 
+  LambdaEnvironmentKeyId:
+    Type: String
+    Default: a2d3368a-c5ac-452d-9d37-a67938a7a3c4
+    AllowedPattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    ConstraintDescription: >-
+      Must be a bare KMS key id, not an ARN or an alias. The account and region
+      come from the template, so this cannot name a key outside this account.
+    Description: >-
+      Key id of the AWS managed aws/lambda key, which Lambda uses to encrypt
+      function environment variables. The permissions boundary pins its one KMS
+      exemption to this key, in addition to requiring the encryption context to
+      name one of this project's functions. Resolve it with:
+      aws kms describe-key --key-id alias/aws/lambda --query KeyMetadata.KeyId
+
   DomainName:
     Type: String
     Description: Domain name for the dashboard
@@ -354,10 +368,12 @@ Resources:
               'Null':
                 lambda:SourceFunctionArn: 'true'
           # The exemption above is an action, so on its own it would apply to
-          # anything decryptable. Bounding it by key is not enough: aws/lambda is
-          # one key shared by every function in the account, including other
-          # projects', so a key-scoped exemption would still permit reading
-          # their environment variables.
+          # anything decryptable. Two separate bounds are needed, because each
+          # covers a hole the other leaves. Bounding only by key is not enough:
+          # aws/lambda is one key shared by every function in the account, so
+          # that still permits reading other projects' environment variables.
+          # Bounding only by context is not enough either: the context is
+          # caller-supplied, so it can be claimed over an attacker's own key.
           #
           # Lambda passes an encryption context naming the function whose
           # variables it is decrypting - verified by CloudTrail on a successful
@@ -369,6 +385,20 @@ Resources:
           #
           # Resource is '*' here because the restriction is the context, not the
           # key. The init-time decrypt satisfies the context and is unaffected.
+          # Neither bound is sufficient alone, so both are applied. This one
+          # pins the key: the encryption context below is supplied by the
+          # caller, so without this a principal could create its own CMK,
+          # encrypt anything under a context naming one of these functions, and
+          # use the role as a decrypt oracle - and could reach ciphertext under
+          # any other key in the account besides. NotResource, because Resource
+          # would deny the init-time decrypt as well.
+          - Sid: KmsDecryptOnlyTheLambdaEnvironmentKey
+            Effect: Deny
+            Action: kms:Decrypt
+            NotResource: !Sub 'arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/${LambdaEnvironmentKeyId}'
+            Condition:
+              'Null':
+                lambda:SourceFunctionArn: 'true'
           - Sid: KmsDecryptOnlyOurOwnEnvironmentVariables
             Effect: Deny
             Action: kms:Decrypt
