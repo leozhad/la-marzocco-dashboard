@@ -186,11 +186,16 @@ Resources:
               - dynamodb:PutItem
               - dynamodb:Query
             Resource: !Sub 'arn:aws:dynamodb:*:${AWS::AccountId}:table/la-marzocco-dashboard*'
-          # La Marzocco credentials plus the two site tokens.
+          # The two site tokens and the La Marzocco credentials, named exactly.
+          # Not a 'la-marzocco*' prefix: that also matches the pipeline's GitHub
+          # token, which would let an application role read the CI/CD credential
+          # and push code into the repo this pipeline deploys.
           - Sid: Secrets
             Effect: Allow
             Action: secretsmanager:GetSecretValue
-            Resource: !Sub 'arn:aws:secretsmanager:*:${AWS::AccountId}:secret:la-marzocco*'
+            Resource:
+              - !Sub 'arn:aws:secretsmanager:*:${AWS::AccountId}:secret:la-marzocco-dashboard-*'
+              - !Ref LaMarzoccoCredentials
           # Cache invalidation after a publish.
           - Sid: Invalidations
             Effect: Allow
@@ -199,16 +204,22 @@ Resources:
               - cloudfront:GetInvalidation
               - cloudfront:ListInvalidations
             Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/*'
-          # The certificate custom resource. ACM has no resource-level control
-          # for RequestCertificate, and the certificate lives in us-east-1.
-          - Sid: Certificate
+          # Requesting a certificate names nothing that exists yet, and listing
+          # is not per-resource, so those two cannot be scoped. Describe and
+          # delete can be, and are. The certificate lives in us-east-1, hence the
+          # wildcard region.
+          - Sid: CertificateRequest
             Effect: Allow
             Action:
               - acm:RequestCertificate
-              - acm:DescribeCertificate
               - acm:ListCertificates
-              - acm:DeleteCertificate
             Resource: '*'
+          - Sid: CertificateManage
+            Effect: Allow
+            Action:
+              - acm:DescribeCertificate
+              - acm:DeleteCertificate
+            Resource: !Sub 'arn:aws:acm:*:${AWS::AccountId}:certificate/*'
           - Sid: Dns
             Effect: Allow
             Action:
@@ -237,6 +248,12 @@ Resources:
             Effect: Allow
             Action: ses:SendEmail
             Resource: !Sub 'arn:aws:ses:*:${AWS::AccountId}:identity/*'
+          # The CI/CD token is never legitimately readable by an application
+          # role. Explicit so that widening the Allow above cannot reach it.
+          - Sid: NeverCiCdSecrets
+            Effect: Deny
+            Action: secretsmanager:*
+            Resource: !Sub 'arn:aws:secretsmanager:*:${AWS::AccountId}:secret:la-marzocco-github-token-*'
           # Nothing in this stack needs IAM, and a role that could edit IAM could
           # escape the boundary by editing the boundary. Deny beats any Allow.
           - Sid: NeverIam
@@ -599,6 +616,22 @@ Resources:
             Condition:
               ArnEquals:
                 iam:PolicyARN: arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+          # The boundary is only a cap while it cannot be removed or rewritten.
+          # None of this is used by the stack, so denying it costs nothing and
+          # survives someone later adding a broad Allow.
+          - Sid: NeverEscapeBoundary
+            Effect: Deny
+            Action:
+              - iam:DeleteRolePermissionsBoundary
+              - iam:CreateUser
+              - iam:CreateAccessKey
+              - iam:CreateLoginProfile
+              - iam:CreatePolicy
+              - iam:CreatePolicyVersion
+              - iam:SetDefaultPolicyVersion
+              - iam:DeletePolicy
+              - iam:DeletePolicyVersion
+            Resource: '*'
           # Handing a role to a service is restricted both by which role and by
           # which service may receive it.
           - Sid: PassStackRoles

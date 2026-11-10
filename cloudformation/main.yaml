@@ -68,17 +68,22 @@ Parameters:
 
   AppRoleBoundaryArn:
     Type: String
-    Default: ''
+    MinLength: 1
+    AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:policy/.+$'
+    ConstraintDescription: Must be the ARN of an existing IAM customer managed policy
     Description: >-
       Permissions boundary applied to every role below, supplied by the deployment
       pipeline. It caps what these roles can do regardless of the policies written
       here, so widening a policy below has no effect until the boundary is widened
-      too. Left empty only for a local template check; the deploy role is not
-      allowed to create a role without it.
+      too.
+
+      Deliberately required with no default. The deploy role may write any inline
+      policy onto these roles and pass them to Lambda, and IAM has no condition
+      key for policy content, so this boundary is the only cap on that. An
+      optional boundary would mean a deploy that merely forgot the parameter
+      silently produced six unconstrained roles.
 
 Conditions:
-  HasRoleBoundary: !Not [!Equals [!Ref AppRoleBoundaryArn, '']]
-
   # Everything reachable from the internet for the grinder feature exists only while
   # this is true: the API, its CloudFront route, and the origin secret. With it off
   # the site exposes nothing grinder-related at all.
@@ -124,7 +129,7 @@ Resources:
   RandomSuffixFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -266,7 +271,7 @@ Resources:
   HostedZoneLookupRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -428,7 +433,7 @@ Resources:
   CertificateFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -583,7 +588,7 @@ Resources:
   LambdaExecutionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       RoleName: !Sub '${ProjectName}-lambda-role'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -719,7 +724,7 @@ Resources:
   WatchdogExecutionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       RoleName: !Sub '${ProjectName}-feed-watchdog-role'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -898,7 +903,7 @@ Resources:
   EspressoLogFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:

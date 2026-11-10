@@ -18,14 +18,20 @@ cd "$SCRIPT_DIR"
 # Stack name
 STACK_NAME="la-marzocco-dashboard"
 
+# The pipeline stack owns the shared secret and the permissions boundary that
+# every application role carries. A manual deploy must pass the same values the
+# pipeline does, so take them from its exports instead of guessing.
+PIPELINE_STACK="${PIPELINE_STACK:-la-marzocco-deployment-pipeline}"
+
 # Check if .env file exists
 if [ ! -f .env ]; then
-    echo -e "${RED}Error: .env file not found. Please create it with your La Marzocco credentials.${NC}"
+    echo -e "${RED}Error: .env file not found.${NC}"
     echo "Required variables:"
-    echo "  LAMARZOCCO_USERNAME=your_username"
-    echo "  LAMARZOCCO_PASSWORD=your_password"
     echo "  AWS_REGION=us-west-2"
     echo "  DOMAIN_NAME=espresso.leozh.net"
+    echo
+    echo "La Marzocco credentials are no longer passed here. They live in the"
+    echo "pipeline stack's secret, which this script looks up."
     exit 1
 fi
 
@@ -33,7 +39,7 @@ fi
 source .env
 
 # Check required variables
-required_vars=("LAMARZOCCO_USERNAME" "LAMARZOCCO_PASSWORD" "AWS_REGION" "DOMAIN_NAME")
+required_vars=("AWS_REGION" "DOMAIN_NAME")
 for var in "${required_vars[@]}"; do
     if [ -z "${!var}" ]; then
         echo -e "${RED}Error: $var is not set in .env file${NC}"
@@ -44,7 +50,7 @@ done
 echo -e "${BLUE}Configuration:${NC}"
 echo "  AWS Region: $AWS_REGION"
 echo "  Domain: $DOMAIN_NAME"
-echo "  La Marzocco User: $LAMARZOCCO_USERNAME"
+echo "  Pipeline stack: $PIPELINE_STACK"
 echo "  Stack Name: $STACK_NAME"
 echo ""
 
@@ -75,6 +81,28 @@ echo -e "${GREEN}✅ Lambda package created${NC}"
 echo -e "${YELLOW}Step 2: Updating parameters file...${NC}"
 
 # Create parameters file with actual values
+lookup_export() {
+    aws cloudformation describe-stacks \
+        --stack-name "$PIPELINE_STACK" \
+        --region "$AWS_REGION" \
+        --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" \
+        --output text 2>/dev/null
+}
+
+SECRET_ARN="$(lookup_export LaMarzoccoSecretName)"
+BOUNDARY_ARN="$(lookup_export AppRoleBoundaryArn)"
+
+# Refuse to deploy rather than deploy roles with no permissions boundary. The
+# boundary is the only cap on what the deploy role can grant those roles, so a
+# deploy that silently omitted it would hand out six unconstrained roles.
+for pair in "LaMarzoccoSecretName:$SECRET_ARN" "AppRoleBoundaryArn:$BOUNDARY_ARN"; do
+    if [ -z "${pair#*:}" ] || [ "${pair#*:}" = "None" ]; then
+        echo -e "${RED}Error: ${pair%%:*} is not exported by stack $PIPELINE_STACK.${NC}"
+        echo "Deploy cloudformation/pipeline.yaml first; it owns both values."
+        exit 1
+    fi
+done
+
 cat > cloudformation/parameters.json << EOF
 [
   {
@@ -90,12 +118,12 @@ cat > cloudformation/parameters.json << EOF
     "ParameterValue": "production"
   },
   {
-    "ParameterKey": "LaMarzoccoUsername",
-    "ParameterValue": "$LAMARZOCCO_USERNAME"
+    "ParameterKey": "LaMarzoccoSecretName",
+    "ParameterValue": "$SECRET_ARN"
   },
   {
-    "ParameterKey": "LaMarzoccoPassword",
-    "ParameterValue": "$LAMARZOCCO_PASSWORD"
+    "ParameterKey": "AppRoleBoundaryArn",
+    "ParameterValue": "$BOUNDARY_ARN"
   }
 ]
 EOF
