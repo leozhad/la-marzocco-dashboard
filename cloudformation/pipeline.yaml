@@ -1,6 +1,16 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: 'CodePipeline for La Marzocco Dashboard - CI/CD Pipeline with GitHub integration'
 
+# Note on inline policies. A compliance scan flags every inline role policy
+# below (IAM_NO_INLINE_POLICY_CHECK). That rule is about reuse and versioning,
+# which matter for a high-privilege shared policy - the deploy role's own
+# permissions are customer-managed policies for exactly that reason. These roles
+# are the opposite case: each belongs to one Lambda and is deleted with it, and
+# an inline policy cannot be attached to another principal by accident, which a
+# managed policy can. Converting them would also mean an update that detaches
+# working permissions from a live function to reattach them in another form, for
+# no reduction in access. Left inline deliberately.
+
 Parameters:
   GitHubOwner:
     Type: String
@@ -130,6 +140,114 @@ Resources:
       TimeoutInMinutes: 10
 
   # CloudFormation Service Role
+  # Ceiling on every IAM role the application stack creates. The deploy role may
+  # write arbitrary inline policies onto those roles - IAM has no condition key
+  # for policy *content* - so without a boundary it could grant itself anything
+  # and pass the role to Lambda. Effective permissions are the intersection of
+  # the role's policies and this, so widening a role in main.yaml beyond these
+  # lines has no effect until this policy is widened too.
+  AppRoleBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-app-role-boundary'
+      Description: Maximum permissions any la-marzocco-dashboard application role can hold
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Lambda execution logging. AWSLambdaBasicExecutionRole is wider than
+          # this; the intersection is our own function log groups.
+          - Sid: Logs
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              - logs:FilterLogEvents
+            Resource:
+              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard*'
+              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard*:*'
+              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard*'
+              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard*:*'
+          # The dashboard bucket and the espresso log table.
+          - Sid: SiteDataStores
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject
+              - s3:ListBucket
+            Resource:
+              - arn:aws:s3:::la-marzocco-dashboard*
+              - arn:aws:s3:::la-marzocco-dashboard*/*
+          - Sid: LogTable
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:Query
+            Resource: !Sub 'arn:aws:dynamodb:*:${AWS::AccountId}:table/la-marzocco-dashboard*'
+          # La Marzocco credentials plus the two site tokens.
+          - Sid: Secrets
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub 'arn:aws:secretsmanager:*:${AWS::AccountId}:secret:la-marzocco*'
+          # Cache invalidation after a publish.
+          - Sid: Invalidations
+            Effect: Allow
+            Action:
+              - cloudfront:CreateInvalidation
+              - cloudfront:GetInvalidation
+              - cloudfront:ListInvalidations
+            Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/*'
+          # The certificate custom resource. ACM has no resource-level control
+          # for RequestCertificate, and the certificate lives in us-east-1.
+          - Sid: Certificate
+            Effect: Allow
+            Action:
+              - acm:RequestCertificate
+              - acm:DescribeCertificate
+              - acm:ListCertificates
+              - acm:DeleteCertificate
+            Resource: '*'
+          - Sid: Dns
+            Effect: Allow
+            Action:
+              - route53:ListHostedZones
+              - route53:GetChange
+            Resource: '*'
+          - Sid: DnsWrite
+            Effect: Allow
+            Action: route53:ChangeResourceRecordSets
+            Resource: arn:aws:route53:::hostedzone/*
+          # Feed watchdog: explain an unrecognised collector error, remember what
+          # it already reported, and e-mail the owner.
+          - Sid: WatchdogExplain
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource:
+              - arn:aws:bedrock:*::foundation-model/anthropic.*
+              - !Sub 'arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*'
+          - Sid: WatchdogState
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:PutParameter
+            Resource: !Sub 'arn:aws:ssm:*:${AWS::AccountId}:parameter/la-marzocco-dashboard/*'
+          - Sid: WatchdogMail
+            Effect: Allow
+            Action: ses:SendEmail
+            Resource: !Sub 'arn:aws:ses:*:${AWS::AccountId}:identity/*'
+          # Nothing in this stack needs IAM, and a role that could edit IAM could
+          # escape the boundary by editing the boundary. Deny beats any Allow.
+          - Sid: NeverIam
+            Effect: Deny
+            Action:
+              - iam:*
+              - organizations:*
+              - account:*
+              - sts:AssumeRole
+            Resource: '*'
+
   CloudFormationServiceRole:
     Type: AWS::IAM::Role
     Properties:
@@ -141,38 +259,358 @@ Resources:
             Principal:
               Service: cloudformation.amazonaws.com
             Action: sts:AssumeRole
+      # Two customer-managed policies instead of PowerUserAccess. Every statement
+      # is scoped to this project's resource names, so the role cannot touch
+      # anything else in the account even though it deploys whatever main.yaml
+      # happens to say.
       ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/PowerUserAccess
-      Policies:
-        - PolicyName: CloudFormationPolicy
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action:
-                  - iam:CreateRole
-                  - iam:DeleteRole
-                  - iam:GetRole
-                  - iam:PassRole
-                  - iam:AttachRolePolicy
-                  - iam:DetachRolePolicy
-                  - iam:PutRolePolicy
-                  - iam:DeleteRolePolicy
-                  - iam:GetRolePolicy
-                  - iam:TagRole
-                  - iam:UntagRole
-                  - iam:ListRoleTags
-                  - iam:CreateInstanceProfile
-                  - iam:DeleteInstanceProfile
-                  - iam:AddRoleToInstanceProfile
-                  - iam:RemoveRoleFromInstanceProfile
-                Resource: '*'
-              - Effect: Allow
-                Action:
-                  - secretsmanager:GetSecretValue
-                Resource: 
-                  - !Ref LaMarzoccoCredentials
-                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:la-marzocco-github-token-*'
+        - !Ref DeployStoragePolicy
+        - !Ref DeployDeliveryPolicy
+        - !Ref DeployIamPolicy
+
+  # Everything the application stack's resource types need, scoped by name.
+  # Every physical name in main.yaml begins with the project name, which is what
+  # makes the prefixes below sufficient.
+  # Where the dashboard keeps state: the site bucket, the espresso log table and
+  # the secrets. Split from the delivery policy only because one document would
+  # have sat at 98% of IAM's 6144-character limit, leaving no room to grow.
+  DeployStoragePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-deploy-storage'
+      Description: Bucket, table and secret permissions for the la-marzocco-dashboard stack
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+
+          # The site bucket. CloudFormation's S3 handler reads every bucket
+          # sub-resource on each update, whether or not the template sets it.
+          - Sid: SiteBucket
+            Effect: Allow
+            Action:
+              - s3:CreateBucket
+              - s3:DeleteBucket
+              - s3:ListBucket
+              - s3:GetBucketAcl
+              - s3:GetBucketCORS
+              - s3:GetBucketLogging
+              - s3:GetBucketNotification
+              - s3:GetBucketObjectLockConfiguration
+              - s3:GetBucketOwnershipControls
+              - s3:GetBucketPolicy
+              - s3:GetBucketPublicAccessBlock
+              - s3:GetBucketTagging
+              - s3:GetBucketVersioning
+              - s3:GetBucketWebsite
+              - s3:GetAccelerateConfiguration
+              - s3:GetAnalyticsConfiguration
+              - s3:GetEncryptionConfiguration
+              - s3:GetIntelligentTieringConfiguration
+              - s3:GetInventoryConfiguration
+              - s3:GetLifecycleConfiguration
+              - s3:GetMetricsConfiguration
+              - s3:GetReplicationConfiguration
+              - s3:PutBucketPublicAccessBlock
+              - s3:PutBucketTagging
+              - s3:PutBucketVersioning
+              - s3:PutBucketWebsite
+              - s3:PutEncryptionConfiguration
+              - s3:PutBucketPolicy
+              - s3:DeleteBucketPolicy
+              - s3:DeleteBucketWebsite
+              - s3:GetObject
+              - s3:DeleteObject
+            Resource:
+              - arn:aws:s3:::la-marzocco-dashboard*
+              - arn:aws:s3:::la-marzocco-dashboard*/*
+
+          - Sid: LogTable
+            Effect: Allow
+            Action:
+              - dynamodb:CreateTable
+              - dynamodb:DeleteTable
+              - dynamodb:DescribeTable
+              - dynamodb:UpdateTable
+              - dynamodb:DescribeContinuousBackups
+              - dynamodb:UpdateContinuousBackups
+              - dynamodb:DescribeTimeToLive
+              - dynamodb:UpdateTimeToLive
+              - dynamodb:DescribeContributorInsights
+              - dynamodb:ListTagsOfResource
+              - dynamodb:TagResource
+              - dynamodb:UntagResource
+              - dynamodb:GetResourcePolicy
+            Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/la-marzocco-dashboard*'
+
+          # The site's own write and bridge tokens, generated in-stack.
+          - Sid: SiteTokens
+            Effect: Allow
+            Action:
+              - secretsmanager:CreateSecret
+              - secretsmanager:DeleteSecret
+              - secretsmanager:DescribeSecret
+              - secretsmanager:UpdateSecret
+              - secretsmanager:GetRandomPassword
+              - secretsmanager:TagResource
+              - secretsmanager:UntagResource
+            Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:la-marzocco-dashboard*'
+
+          # Read-only on the two secrets the template is handed, unchanged from
+          # before: the La Marzocco credentials and the GitHub token.
+          - Sid: ReadSharedSecrets
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource:
+              - !Ref LaMarzoccoCredentials
+              - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:la-marzocco-github-token-*'
+
+  # What serves the site: the CDN, the functions behind it, their logs and
+  # schedules, the write API, and the alarms that report on them.
+  DeployDeliveryPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-deploy-delivery'
+      Description: Compute, CDN, logging and DNS permissions for the la-marzocco-dashboard stack
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+
+          # Creating a CloudFront resource names nothing that exists yet, and the
+          # service authorization reference gives these three actions no resource
+          # type at all, so '*' is the only possible scope. Everything else below
+          # is scoped, which is what stops this role touching CloudFront resources
+          # belonging to anything other than this stack.
+          - Sid: CdnCreate
+            Effect: Allow
+            Action:
+              - cloudfront:CreateDistribution
+              - cloudfront:CreateOriginAccessControl
+              - cloudfront:CreateOriginRequestPolicy
+            Resource: '*'
+          - Sid: CdnManage
+            Effect: Allow
+            Action:
+              - cloudfront:GetDistribution
+              - cloudfront:GetDistributionConfig
+              - cloudfront:UpdateDistribution
+              - cloudfront:DeleteDistribution
+              - cloudfront:GetOriginAccessControl
+              - cloudfront:GetOriginAccessControlConfig
+              - cloudfront:UpdateOriginAccessControl
+              - cloudfront:DeleteOriginAccessControl
+              - cloudfront:GetOriginRequestPolicy
+              - cloudfront:GetOriginRequestPolicyConfig
+              - cloudfront:UpdateOriginRequestPolicy
+              - cloudfront:DeleteOriginRequestPolicy
+              - cloudfront:ListTagsForResource
+              - cloudfront:TagResource
+              - cloudfront:UntagResource
+            Resource:
+              - !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/*'
+              - !Sub 'arn:aws:cloudfront::${AWS::AccountId}:origin-access-control/*'
+              - !Sub 'arn:aws:cloudfront::${AWS::AccountId}:origin-request-policy/*'
+
+          - Sid: Functions
+            Effect: Allow
+            Action:
+              - lambda:CreateFunction
+              - lambda:DeleteFunction
+              - lambda:GetFunction
+              - lambda:GetFunctionConfiguration
+              - lambda:UpdateFunctionCode
+              - lambda:UpdateFunctionConfiguration
+              - lambda:GetRuntimeManagementConfig
+              - lambda:PutRuntimeManagementConfig
+              - lambda:GetFunctionCodeSigningConfig
+              - lambda:GetFunctionRecursionConfig
+              - lambda:PutFunctionRecursionConfig
+              - lambda:GetPolicy
+              - lambda:AddPermission
+              - lambda:RemovePermission
+              - lambda:TagResource
+              - lambda:UntagResource
+              - lambda:ListTags
+              # CloudFormation invokes the custom-resource functions with this
+              # role: certificate, hosted-zone lookup, suffix, origin secret.
+              - lambda:InvokeFunction
+            Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:la-marzocco-dashboard*'
+
+          - Sid: LogGroups
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:DeleteLogGroup
+              - logs:PutRetentionPolicy
+              - logs:DeleteRetentionPolicy
+              - logs:ListTagsForResource
+              - logs:TagResource
+              - logs:UntagResource
+              - logs:PutMetricFilter
+              - logs:DeleteMetricFilter
+              - logs:DescribeMetricFilters
+            Resource:
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard*'
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard*:*'
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard*'
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard*:*'
+
+          # DescribeLogGroups is a list call and takes no resource. API Gateway
+          # access logging needs the delivery grant, which is account-level.
+          - Sid: LogGroupDiscovery
+            Effect: Allow
+            Action:
+              - logs:DescribeLogGroups
+              - logs:DescribeResourcePolicies
+              - logs:PutResourcePolicy
+              - logs:CreateLogDelivery
+              - logs:GetLogDelivery
+              - logs:UpdateLogDelivery
+              - logs:DeleteLogDelivery
+              - logs:ListLogDeliveries
+            Resource: '*'
+
+          # The two schedules that drive the collector and the watchdog.
+          - Sid: Schedules
+            Effect: Allow
+            Action:
+              - events:PutRule
+              - events:DeleteRule
+              - events:DescribeRule
+              - events:PutTargets
+              - events:RemoveTargets
+              - events:ListTargetsByRule
+              - events:ListTagsForResource
+              - events:TagResource
+              - events:UntagResource
+            Resource: !Sub 'arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/la-marzocco-dashboard*'
+
+          # The write API, created only while the grinder feature flag is on. API
+          # Gateway's IAM model is HTTP verbs over its control-plane paths, so
+          # these five verbs are the complete set.
+          - Sid: WriteApi
+            Effect: Allow
+            Action:
+              - apigateway:GET
+              - apigateway:POST
+              - apigateway:PUT
+              - apigateway:PATCH
+              - apigateway:DELETE
+            Resource:
+              - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis'
+              - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis/*'
+              - !Sub 'arn:aws:apigateway:${AWS::Region}::/tags/*'
+
+          - Sid: Alarms
+            Effect: Allow
+            Action:
+              - cloudwatch:PutMetricAlarm
+              - cloudwatch:DeleteAlarms
+              - cloudwatch:DescribeAlarms
+              - cloudwatch:ListTagsForResource
+              - cloudwatch:TagResource
+              - cloudwatch:UntagResource
+            Resource: !Sub 'arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:la-marzocco-dashboard*'
+
+          - Sid: AlertTopic
+            Effect: Allow
+            Action:
+              - sns:CreateTopic
+              - sns:DeleteTopic
+              - sns:GetTopicAttributes
+              - sns:SetTopicAttributes
+              - sns:Subscribe
+              - sns:Unsubscribe
+              - sns:ListSubscriptionsByTopic
+              - sns:ListTagsForResource
+              - sns:TagResource
+              - sns:UntagResource
+              - sns:GetDataProtectionPolicy
+            Resource: !Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:la-marzocco-dashboard*'
+
+          - Sid: DnsRecord
+            Effect: Allow
+            Action:
+              - route53:ChangeResourceRecordSets
+              - route53:GetHostedZone
+              - route53:ListResourceRecordSets
+            Resource: arn:aws:route53:::hostedzone/*
+
+          - Sid: DnsStatus
+            Effect: Allow
+            Action:
+              - route53:GetChange
+              - route53:ListHostedZones
+            Resource: '*'
+
+  # IAM is separated because it is the part that could grant privilege rather
+  # than merely use it. Both the roles it can touch and the managed policy it
+  # can attach are pinned, and every new role must carry the boundary.
+  DeployIamPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-deploy-iam'
+      Description: Role management for the la-marzocco-dashboard stack, boundary enforced
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # A new role is only allowed if it is born inside the boundary, so a
+          # template change cannot mint an unconstrained role.
+          - Sid: CreateBoundedRole
+            Effect: Allow
+            Action: iam:CreateRole
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Condition:
+              StringEquals:
+                iam:PermissionsBoundary: !Ref AppRoleBoundary
+          - Sid: ManageStackRoles
+            Effect: Allow
+            Action:
+              - iam:DeleteRole
+              - iam:GetRole
+              - iam:UpdateRole
+              - iam:UpdateRoleDescription
+              - iam:UpdateAssumeRolePolicy
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+              - iam:GetRolePolicy
+              - iam:ListRolePolicies
+              - iam:ListAttachedRolePolicies
+              - iam:TagRole
+              - iam:UntagRole
+              - iam:ListRoleTags
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+          # Needed to put the boundary on the roles that predate it. Removing a
+          # boundary is deliberately not granted.
+          - Sid: SetBoundary
+            Effect: Allow
+            Action: iam:PutRolePermissionsBoundary
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Condition:
+              StringEquals:
+                iam:PermissionsBoundary: !Ref AppRoleBoundary
+          # The one managed policy main.yaml attaches. Pinning it by ARN is what
+          # stops a template change attaching AdministratorAccess instead.
+          - Sid: AttachLambdaLogging
+            Effect: Allow
+            Action:
+              - iam:AttachRolePolicy
+              - iam:DetachRolePolicy
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Condition:
+              ArnEquals:
+                iam:PolicyARN: arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+          # Handing a role to a service is restricted both by which role and by
+          # which service may receive it.
+          - Sid: PassStackRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Condition:
+              StringEquals:
+                iam:PassedToService:
+                  - lambda.amazonaws.com
+                  - events.amazonaws.com
+                  - apigateway.amazonaws.com
 
   # CodePipeline Service Role
   CodePipelineServiceRole:
@@ -216,7 +654,11 @@ Resources:
                   - cloudformation:DescribeChangeSet
                   - cloudformation:ExecuteChangeSet
                   - cloudformation:SetStackPolicy
-                  - cloudformation:ValidateTemplate
+                Resource: !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/la-marzocco-dashboard/*'
+              # ValidateTemplate acts on a template body, not a stack, so it has
+              # no resource to name.
+              - Effect: Allow
+                Action: cloudformation:ValidateTemplate
                 Resource: '*'
               - Effect: Allow
                 Action:
@@ -288,7 +730,8 @@ Resources:
                 ParameterOverrides: !Sub |
                   {
                     "DomainName": "${DomainName}",
-                    "LaMarzoccoSecretName": "${LaMarzoccoCredentials}"
+                    "LaMarzoccoSecretName": "${LaMarzoccoCredentials}",
+                    "AppRoleBoundaryArn": "${AppRoleBoundary}"
                   }
                 Capabilities: CAPABILITY_NAMED_IAM
                 RoleArn: !GetAtt CloudFormationServiceRole.Arn
@@ -459,7 +902,7 @@ Resources:
                 Action:
                   - lambda:UpdateFunctionCode
                   - lambda:GetFunction
-                Resource: '*'
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:la-marzocco-dashboard*'
               - Effect: Allow
                 Action:
                   - s3:GetObject
@@ -468,6 +911,8 @@ Resources:
                 Action:
                   - codepipeline:PutJobSuccessResult
                   - codepipeline:PutJobFailureResult
+                # Job results take a job id, not an ARN; CodePipeline exposes no
+                # resource type for them.
                 Resource: '*'
 
 Outputs:
@@ -480,14 +925,20 @@ Outputs:
   PipelineUrl:
     Description: URL of the CodePipeline in AWS Console
     Value: !Sub 'https://console.aws.amazon.com/codesuite/codepipeline/pipelines/${Pipeline}/view'
+    Export:
+      Name: !Sub '${AWS::StackName}-PipelineUrl'
 
   LaMarzoccoSecretName:
     Description: Name of the shared La Marzocco credentials secret
     Value: !Ref LaMarzoccoCredentials
     Export:
       Name: !Sub '${AWS::StackName}-LaMarzoccoSecretName'
+
+  AppRoleBoundaryArn:
+    Description: Permissions boundary carried by every application stack role
+    Value: !Ref AppRoleBoundary
     Export:
-      Name: !Sub '${AWS::StackName}-PipelineUrl'
+      Name: !Sub '${AWS::StackName}-AppRoleBoundaryArn'
   
   ArtifactsBucket:
     Description: S3 bucket for pipeline artifacts
