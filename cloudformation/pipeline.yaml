@@ -45,6 +45,15 @@ Parameters:
     Type: String
     Description: Domain name for the dashboard
     Default: espresso.leozh.net
+    MinLength: 4
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    ConstraintDescription: >-
+      Must be a plain lowercase domain name. This value is interpolated into an
+      IAM condition that restricts DNS writes, so a '*' or '?' would widen that
+      condition to every record in every hosted zone in the account. Lowercase
+      because Route53 normalises record names to lowercase and StringLike is
+      case sensitive, so an upper-case value would match nothing and DNS writes
+      would fail instead.
 
 Resources:
   # CodeStar Connection for GitHub

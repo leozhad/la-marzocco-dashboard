@@ -15,13 +15,30 @@ Parameters:
   ProjectName:
     Type: String
     Default: la-marzocco-dashboard
+    MinLength: 3
+    MaxLength: 40
+    AllowedPattern: '^[a-z][a-z0-9-]*[a-z0-9]$'
+    ConstraintDescription: >-
+      Lowercase letters, digits and hyphens. Interpolated into resource names
+      and into IAM policy ARNs, so a wildcard would widen them. The deployment
+      pipeline's policies are scoped to the la-marzocco-dashboard- prefix, so
+      changing this also requires changing those.
     Description: Name of the project
   
   DomainName:
     Type: String
     Description: Domain name for the dashboard (must have existing Route53 hosted zone)
     Default: espresso.leozh.net
-    ConstraintDescription: Must be a valid domain name with an existing Route53 hosted zone
+    MinLength: 4
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    ConstraintDescription: >-
+      Must be a plain lowercase domain name. This value is interpolated into an
+      IAM condition that restricts DNS writes, so a '*' or '?' would widen that
+      condition to every record in every hosted zone in the account. Lowercase
+      because Route53 normalises record names to lowercase and StringLike is
+      case sensitive, so an upper-case value would match nothing and DNS writes
+      would fail instead. It must also have an existing Route53
+      hosted zone.
   
   Environment:
     Type: String
@@ -75,7 +92,13 @@ Parameters:
 
   LaMarzoccoSecretName:
     Type: String
-    Description: Name of the Secrets Manager secret containing La Marzocco credentials
+    MinLength: 20
+    AllowedPattern: '^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$'
+    ConstraintDescription: >-
+      Must be a full Secrets Manager ARN. Interpolated into the collector's IAM
+      policy as a Resource, so a wildcard here would widen which secrets it can
+      read.
+    Description: ARN of the Secrets Manager secret containing La Marzocco credentials
 
   AppRoleBoundaryArn:
     Type: String
