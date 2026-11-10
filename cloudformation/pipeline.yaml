@@ -30,6 +30,12 @@ Parameters:
   AlertSenderDomain:
     Type: String
     Default: leozh.net
+    MinLength: 4
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    ConstraintDescription: >-
+      Must be a plain domain name. No wildcards: this value is interpolated into
+      the boundary's SES resource ARNs, so a '*' or '?' would widen them to every
+      verified identity in the account.
     Description: >-
       Verified SES domain the watchdog may send from. The boundary pins
       ses:SendEmail to this identity, so a compromised application role cannot
@@ -267,12 +273,16 @@ Resources:
             Resource:
               - !Sub 'arn:aws:ses:*:${AWS::AccountId}:identity/${AlertSenderDomain}'
               - !Sub 'arn:aws:ses:*:${AWS::AccountId}:identity/*@${AlertSenderDomain}'
-          # The CI/CD token is never legitimately readable by an application
-          # role. Explicit so that widening the Allow above cannot reach it.
-          - Sid: NeverCiCdSecrets
+          # No application role legitimately reads any secret but these two.
+          # Stated as NotResource rather than by naming the CI/CD token, so that
+          # widening the Allow above cannot reach the GitHub token, the older
+          # la-marzocco-pipeline-credentials, or any secret added later.
+          - Sid: NeverOtherSecrets
             Effect: Deny
             Action: secretsmanager:*
-            Resource: !Sub 'arn:aws:secretsmanager:*:${AWS::AccountId}:secret:la-marzocco-github-token-*'
+            NotResource:
+              - !Sub 'arn:aws:secretsmanager:*:${AWS::AccountId}:secret:la-marzocco-dashboard-*'
+              - !Ref LaMarzoccoCredentials
           # Certificate deletion is a TLS outage for whatever used the
           # certificate, and no role in this stack needs it. Explicit so that a
           # later broad acm Allow cannot reintroduce it.

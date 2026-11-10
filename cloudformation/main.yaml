@@ -35,6 +35,11 @@ Parameters:
   AlertRecipient:
     Type: String
     Default: leozh@leozh.net
+    MinLength: 6
+    AllowedPattern: '^[A-Za-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    ConstraintDescription: >-
+      Must be a plain e-mail address. No wildcards: it is interpolated into an
+      SES resource ARN in the watchdog's policy.
     Description: Mailbox that receives feed-watchdog alerts
 
   AlertSender:
@@ -45,6 +50,12 @@ Parameters:
   AlertSenderDomain:
     Type: String
     Default: leozh.net
+    MinLength: 4
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    ConstraintDescription: >-
+      Must be a plain domain name. No wildcards: it is interpolated into an SES
+      resource ARN in the watchdog's policy, and must also match the domain the
+      permissions boundary pins, or alerts stop being delivered.
     Description: Verified SES domain identity the watchdog may send from (prerequisite, not created here)
 
   WatchdogExplainModelId:
