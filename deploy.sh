@@ -21,7 +21,8 @@ STACK_NAME="la-marzocco-dashboard"
 # The pipeline stack owns the shared secret and the permissions boundary that
 # every application role carries. A manual deploy must pass the same values the
 # pipeline does, so take them from its exports instead of guessing.
-PIPELINE_STACK="${PIPELINE_STACK:-la-marzocco-deployment-pipeline}"
+PIPELINE_STACK="la-marzocco-deployment-pipeline"
+EXPECTED_BOUNDARY_SUFFIX=":policy/${PIPELINE_STACK}-app-role-boundary"
 
 # Check if .env file exists
 if [ ! -f .env ]; then
@@ -35,8 +36,10 @@ if [ ! -f .env ]; then
     exit 1
 fi
 
-# Load environment variables
+# Load environment variables. PIPELINE_STACK is set above and must not be
+# overridable from here, or the boundary could be sourced from another stack.
 source .env
+PIPELINE_STACK="la-marzocco-deployment-pipeline"
 
 # Check required variables
 required_vars=("AWS_REGION" "DOMAIN_NAME")
@@ -102,6 +105,19 @@ for pair in "LaMarzoccoSecretName:$SECRET_ARN" "AppRoleBoundaryArn:$BOUNDARY_ARN
         exit 1
     fi
 done
+
+# Confirm the boundary is the one this pipeline owns and not some other policy
+# that happens to be exported under that name. main.yaml pins this too; failing
+# here gives a readable error instead of a CloudFormation parameter rejection.
+case "$BOUNDARY_ARN" in
+    *"$EXPECTED_BOUNDARY_SUFFIX") ;;
+    *)
+        echo -e "${RED}Error: unexpected permissions boundary: $BOUNDARY_ARN${NC}"
+        echo "Expected an ARN ending in $EXPECTED_BOUNDARY_SUFFIX"
+        exit 1
+        ;;
+esac
+echo "  Permissions boundary: $BOUNDARY_ARN"
 
 cat > cloudformation/parameters.json << EOF
 [

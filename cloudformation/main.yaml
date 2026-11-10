@@ -69,8 +69,13 @@ Parameters:
   AppRoleBoundaryArn:
     Type: String
     MinLength: 1
-    AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:policy/.+$'
-    ConstraintDescription: Must be the ARN of an existing IAM customer managed policy
+    AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:policy/la-marzocco-deployment-pipeline-app-role-boundary$'
+    ConstraintDescription: >-
+      Must be the ARN of the la-marzocco-deployment-pipeline-app-role-boundary
+      policy. Pinned by name on purpose: accepting any customer managed policy
+      would let a deployer pointed at another stack's exports supply a
+      permissive boundary and nullify the control. If the pipeline stack is ever
+      renamed, this pattern has to change with it.
     Description: >-
       Permissions boundary applied to every role below, supplied by the deployment
       pipeline. It caps what these roles can do regardless of the policies written
@@ -452,14 +457,28 @@ Resources:
                 Action:
                   - acm:RequestCertificate
                   - acm:DescribeCertificate
-                  - acm:DeleteCertificate
                   - acm:ListCertificates
+                  # acm:DeleteCertificate is deliberately not granted. Deleting a
+                  # certificate is a TLS outage, this account holds several for
+                  # unrelated domains, and this function's Delete path already
+                  # tolerates cleanup failing - it logs and reports success. The
+                  # cost is an orphaned certificate if the stack is deleted.
                 Resource: '*'
               - Effect: Allow
-                Action:
-                  - route53:ChangeResourceRecordSets
-                  - route53:GetChange
+                Action: route53:GetChange
                 Resource: '*'
+              - Effect: Allow
+                Action: route53:ChangeResourceRecordSets
+                Resource: '*'
+                Condition:
+                  # The permissions boundary restricts this to the dashboard's
+                  # own subdomain anyway; stating it here too means the role
+                  # reads as what it is allowed to do rather than relying on the
+                  # boundary to be the only cap.
+                  ForAllValues:StringLike:
+                    route53:ChangeResourceRecordSetsNormalizedRecordNames:
+                      - !Ref DomainName
+                      - !Sub '*.${DomainName}'
 
   # CloudFront distribution
   CloudFrontDistribution:

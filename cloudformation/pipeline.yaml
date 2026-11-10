@@ -27,6 +27,14 @@ Parameters:
     Description: GitHub branch to track
     Default: main
   
+  AlertSenderDomain:
+    Type: String
+    Default: leozh.net
+    Description: >-
+      Verified SES domain the watchdog may send from. The boundary pins
+      ses:SendEmail to this identity, so a compromised application role cannot
+      send mail as any other verified identity in the account.
+
   DomainName:
     Type: String
     Description: Domain name for the dashboard
@@ -164,10 +172,10 @@ Resources:
               - logs:PutLogEvents
               - logs:FilterLogEvents
             Resource:
-              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard*'
-              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard*:*'
-              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard*'
-              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard*:*'
+              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard-*'
+              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard-*:*'
+              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard-*'
+              - !Sub 'arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard-*:*'
           # The dashboard bucket and the espresso log table.
           - Sid: SiteDataStores
             Effect: Allow
@@ -177,15 +185,15 @@ Resources:
               - s3:DeleteObject
               - s3:ListBucket
             Resource:
-              - arn:aws:s3:::la-marzocco-dashboard*
-              - arn:aws:s3:::la-marzocco-dashboard*/*
+              - arn:aws:s3:::la-marzocco-dashboard-*
+              - arn:aws:s3:::la-marzocco-dashboard-*/*
           - Sid: LogTable
             Effect: Allow
             Action:
               - dynamodb:GetItem
               - dynamodb:PutItem
               - dynamodb:Query
-            Resource: !Sub 'arn:aws:dynamodb:*:${AWS::AccountId}:table/la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:dynamodb:*:${AWS::AccountId}:table/la-marzocco-dashboard-*'
           # The two site tokens and the La Marzocco credentials, named exactly.
           # Not a 'la-marzocco*' prefix: that also matches the pipeline's GitHub
           # token, which would let an application role read the CI/CD credential
@@ -205,21 +213,21 @@ Resources:
               - cloudfront:ListInvalidations
             Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/*'
           # Requesting a certificate names nothing that exists yet, and listing
-          # is not per-resource, so those two cannot be scoped. Describe and
-          # delete can be, and are. The certificate lives in us-east-1, hence the
-          # wildcard region.
+          # is not per-resource, so neither can be scoped.
           - Sid: CertificateRequest
             Effect: Allow
             Action:
               - acm:RequestCertificate
               - acm:ListCertificates
             Resource: '*'
-          - Sid: CertificateManage
+          # Read-only on certificate metadata, which the function needs to poll
+          # for the DNS validation record. The ARN is only known at runtime, so
+          # this stays account-wide; it exposes nothing secret.
+          - Sid: CertificateRead
             Effect: Allow
-            Action:
-              - acm:DescribeCertificate
-              - acm:DeleteCertificate
+            Action: acm:DescribeCertificate
             Resource: !Sub 'arn:aws:acm:*:${AWS::AccountId}:certificate/*'
+          # acm:DeleteCertificate is deliberately absent. See NeverDeleteCerts.
           - Sid: Dns
             Effect: Allow
             Action:
@@ -230,6 +238,15 @@ Resources:
             Effect: Allow
             Action: route53:ChangeResourceRecordSets
             Resource: arn:aws:route53:::hostedzone/*
+            Condition:
+              # Every record in the batch must be this subdomain or beneath it.
+              # That covers the dashboard's own A record and the '_<hash>'
+              # CNAME that ACM asks for during DNS validation, and nothing else
+              # in any of the account's other hosted zones.
+              ForAllValues:StringLike:
+                route53:ChangeResourceRecordSetsNormalizedRecordNames:
+                  - !Ref DomainName
+                  - !Sub '*.${DomainName}'
           # Feed watchdog: explain an unrecognised collector error, remember what
           # it already reported, and e-mail the owner.
           - Sid: WatchdogExplain
@@ -247,13 +264,25 @@ Resources:
           - Sid: WatchdogMail
             Effect: Allow
             Action: ses:SendEmail
-            Resource: !Sub 'arn:aws:ses:*:${AWS::AccountId}:identity/*'
+            Resource:
+              - !Sub 'arn:aws:ses:*:${AWS::AccountId}:identity/${AlertSenderDomain}'
+              - !Sub 'arn:aws:ses:*:${AWS::AccountId}:identity/*@${AlertSenderDomain}'
           # The CI/CD token is never legitimately readable by an application
           # role. Explicit so that widening the Allow above cannot reach it.
           - Sid: NeverCiCdSecrets
             Effect: Deny
             Action: secretsmanager:*
             Resource: !Sub 'arn:aws:secretsmanager:*:${AWS::AccountId}:secret:la-marzocco-github-token-*'
+          # Certificate deletion is a TLS outage for whatever used the
+          # certificate, and no role in this stack needs it. Explicit so that a
+          # later broad acm Allow cannot reintroduce it.
+          - Sid: NeverDeleteCerts
+            Effect: Deny
+            Action:
+              - acm:DeleteCertificate
+              - acm:ImportCertificate
+              - acm:UpdateCertificateOptions
+            Resource: '*'
           # Nothing in this stack needs IAM, and a role that could edit IAM could
           # escape the boundary by editing the boundary. Deny beats any Allow.
           - Sid: NeverIam
@@ -338,8 +367,8 @@ Resources:
               - s3:GetObject
               - s3:DeleteObject
             Resource:
-              - arn:aws:s3:::la-marzocco-dashboard*
-              - arn:aws:s3:::la-marzocco-dashboard*/*
+              - arn:aws:s3:::la-marzocco-dashboard-*
+              - arn:aws:s3:::la-marzocco-dashboard-*/*
 
           - Sid: LogTable
             Effect: Allow
@@ -357,7 +386,7 @@ Resources:
               - dynamodb:TagResource
               - dynamodb:UntagResource
               - dynamodb:GetResourcePolicy
-            Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/la-marzocco-dashboard-*'
 
           # The site's own write and bridge tokens, generated in-stack.
           - Sid: SiteTokens
@@ -370,7 +399,7 @@ Resources:
               - secretsmanager:GetRandomPassword
               - secretsmanager:TagResource
               - secretsmanager:UntagResource
-            Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:la-marzocco-dashboard-*'
 
           # Read-only on the two secrets the template is handed, unchanged from
           # before: the La Marzocco credentials and the GitHub token.
@@ -450,7 +479,7 @@ Resources:
               # CloudFormation invokes the custom-resource functions with this
               # role: certificate, hosted-zone lookup, suffix, origin secret.
               - lambda:InvokeFunction
-            Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:la-marzocco-dashboard-*'
 
           - Sid: LogGroups
             Effect: Allow
@@ -466,10 +495,10 @@ Resources:
               - logs:DeleteMetricFilter
               - logs:DescribeMetricFilters
             Resource:
-              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard*'
-              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard*:*'
-              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard*'
-              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard*:*'
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard-*'
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/la-marzocco-dashboard-*:*'
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard-*'
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/la-marzocco-dashboard-*:*'
 
           # DescribeLogGroups is a list call and takes no resource. API Gateway
           # access logging needs the delivery grant, which is account-level.
@@ -499,7 +528,7 @@ Resources:
               - events:ListTagsForResource
               - events:TagResource
               - events:UntagResource
-            Resource: !Sub 'arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/la-marzocco-dashboard-*'
 
           # The write API, created only while the grinder feature flag is on. API
           # Gateway's IAM model is HTTP verbs over its control-plane paths, so
@@ -526,7 +555,7 @@ Resources:
               - cloudwatch:ListTagsForResource
               - cloudwatch:TagResource
               - cloudwatch:UntagResource
-            Resource: !Sub 'arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:la-marzocco-dashboard-*'
 
           - Sid: AlertTopic
             Effect: Allow
@@ -542,15 +571,26 @@ Resources:
               - sns:TagResource
               - sns:UntagResource
               - sns:GetDataProtectionPolicy
-            Resource: !Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:la-marzocco-dashboard-*'
 
-          - Sid: DnsRecord
+          - Sid: DnsRead
             Effect: Allow
             Action:
-              - route53:ChangeResourceRecordSets
               - route53:GetHostedZone
               - route53:ListResourceRecordSets
             Resource: arn:aws:route53:::hostedzone/*
+          - Sid: DnsRecord
+            Effect: Allow
+            Action: route53:ChangeResourceRecordSets
+            Resource: arn:aws:route53:::hostedzone/*
+            Condition:
+              # Same restriction as the application boundary: this role deploys
+              # one A record, so it has no business writing anything outside
+              # this subdomain in any of the account's hosted zones.
+              ForAllValues:StringLike:
+                route53:ChangeResourceRecordSetsNormalizedRecordNames:
+                  - !Ref DomainName
+                  - !Sub '*.${DomainName}'
 
           - Sid: DnsStatus
             Effect: Allow
@@ -575,7 +615,7 @@ Resources:
           - Sid: CreateBoundedRole
             Effect: Allow
             Action: iam:CreateRole
-            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
             Condition:
               StringEquals:
                 iam:PermissionsBoundary: !Ref AppRoleBoundary
@@ -595,13 +635,13 @@ Resources:
               - iam:TagRole
               - iam:UntagRole
               - iam:ListRoleTags
-            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
           # Needed to put the boundary on the roles that predate it. Removing a
           # boundary is deliberately not granted.
           - Sid: SetBoundary
             Effect: Allow
             Action: iam:PutRolePermissionsBoundary
-            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
             Condition:
               StringEquals:
                 iam:PermissionsBoundary: !Ref AppRoleBoundary
@@ -612,7 +652,7 @@ Resources:
             Action:
               - iam:AttachRolePolicy
               - iam:DetachRolePolicy
-            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
             Condition:
               ArnEquals:
                 iam:PolicyARN: arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
@@ -637,7 +677,7 @@ Resources:
           - Sid: PassStackRoles
             Effect: Allow
             Action: iam:PassRole
-            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard*'
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
             Condition:
               StringEquals:
                 iam:PassedToService:
@@ -764,7 +804,8 @@ Resources:
                   {
                     "DomainName": "${DomainName}",
                     "LaMarzoccoSecretName": "${LaMarzoccoCredentials}",
-                    "AppRoleBoundaryArn": "${AppRoleBoundary}"
+                    "AppRoleBoundaryArn": "${AppRoleBoundary}",
+                    "AlertSenderDomain": "${AlertSenderDomain}"
                   }
                 Capabilities: CAPABILITY_NAMED_IAM
                 RoleArn: !GetAtt CloudFormationServiceRole.Arn
@@ -935,7 +976,7 @@ Resources:
                 Action:
                   - lambda:UpdateFunctionCode
                   - lambda:GetFunction
-                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:la-marzocco-dashboard*'
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:la-marzocco-dashboard-*'
               - Effect: Allow
                 Action:
                   - s3:GetObject
