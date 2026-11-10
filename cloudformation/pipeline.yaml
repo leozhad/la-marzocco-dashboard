@@ -302,6 +302,31 @@ Resources:
               - acm:ImportCertificate
               - acm:UpdateCertificateOptions
             Resource: '*'
+          # Every role under this boundary is a Lambda execution role, and is
+          # useful only to the function it belongs to. Lambda sets
+          # lambda:SourceFunctionArn on every AWS API request from a function's
+          # execution environment, including the ones it makes on the function's
+          # behalf such as writing logs, so requiring the key to be present
+          # means a principal that assumed one of these roles from anywhere
+          # other than inside a Lambda receives nothing at all.
+          #
+          # That is what contains the deploy role's remaining IAM power. It can
+          # create a la-marzocco-dashboard-* role, and IAM has no condition key
+          # for the *content* of a trust policy, so it could name an external
+          # principal there and attach this boundary. Denying
+          # iam:UpdateAssumeRolePolicy closes the same hole for existing roles
+          # but not for new ones, and removing iam:CreateRole would break real
+          # deploys - it legitimately created the log API's role. This closes
+          # the vector at the root instead: the trust policy can say whatever it
+          # likes, because the boundary stops being permissive the moment the
+          # caller is not a Lambda function.
+          - Sid: OnlyFromLambdaCode
+            Effect: Deny
+            Action: '*'
+            Resource: '*'
+            Condition:
+              'Null':
+                lambda:SourceFunctionArn: 'true'
           # Nothing in this stack needs IAM, and a role that could edit IAM could
           # escape the boundary by editing the boundary. Deny beats any Allow.
           - Sid: NeverIam
