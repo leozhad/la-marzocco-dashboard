@@ -1,31 +1,29 @@
-"""Keep the boundary's Lambda-origin Deny in step with what it allows.
+"""Hold the boundary's Lambda-origin Deny to its shape.
 
-The AppRoleBoundary allows an application role a short list of services, and
-OnlyFromLambdaCode denies those same services whenever the request does not come
-from inside a Lambda - which is what stops a role with an attacker-chosen trust
-policy being useful to whoever assumes it.
+Outside a Lambda, a role under AppRoleBoundary is meant to be able to do exactly
+one thing: decrypt with the key Lambda uses for environment variables. That one
+exemption exists because Lambda performs that decryption under the execution
+role before any function code runs, so lambda:SourceFunctionArn is not set and a
+total deny stops the function starting - which took the feed watchdog down once.
 
-That Deny enumerates services rather than using '*', because 'Action: *' also
-caught the KMS decrypt Lambda performs under the execution role before any
-function code runs, and took the feed watchdog down. An enumerated list has an
-obvious failure mode: an Allow added later and not added to the Deny is silently
-unprotected. That already happened once with the log write path. This test is
-what keeps the two from coming apart.
+Every assertion here is a regression test for a shape this statement actually
+had and that was wrong:
+
+  Action: '*'                       broke function init
+  kms:ViaService condition          same; the request carries no ViaService
+  enumerated service list           left kms:* open, and drifted from the Allows
+  kms:* on the permitted key        full KMS on a key every function shares
+  key ARN as a free-form parameter  could aim the exemption at another key
 """
 import os
+import re
 import unittest
 
 import yaml
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(REPO, 'cloudformation', 'pipeline.yaml')
-
-# kms is the one service deliberately left out of the Deny: the environment
-# variable decryption at init carries no lambda:SourceFunctionArn, and
-# CloudTrail shows it carries no kms:ViaService or encryption context either, so
-# it cannot be told apart by condition. KmsOnlyTheLambdaEnvironmentKey bounds
-# what that leaves open instead, and is asserted separately below.
-DELIBERATELY_NOT_DENIED = {'kms'}
+FROM_LAMBDA_ONLY = {'Null': {'lambda:SourceFunctionArn': 'true'}}
 
 
 class _Loader(yaml.SafeLoader):
@@ -49,70 +47,94 @@ def _as_list(value):
     return value if isinstance(value, list) else [value]
 
 
-def _services(actions):
-    out = set()
-    for action in actions:
-        if isinstance(action, str) and ':' in action:
-            out.add(action.split(':', 1)[0].lower())
-    return out
+def _tagged(node, tag):
+    """Value of an intrinsic such as !Sub. The yaml multi-constructor keeps the
+    tag's own '!', so a !Sub node arrives keyed '!!Sub'; normalise rather than
+    guess which form it is."""
+    if not isinstance(node, dict):
+        return None
+    for key, value in node.items():
+        if str(key).lstrip('!').lower() == tag.lower():
+            return value
+    return None
 
 
 class BoundaryLambdaOriginTest(unittest.TestCase):
     def setUp(self):
         with open(TEMPLATE) as handle:
-            template = yaml.load(handle, Loader=_Loader)
-        self.statements = \
-            template['Resources']['AppRoleBoundary']['Properties']['PolicyDocument']['Statement']
-        self.by_sid = {s.get('Sid'): s for s in self.statements}
+            self.template = yaml.load(handle, Loader=_Loader)
+        statements = (self.template['Resources']['AppRoleBoundary']
+                      ['Properties']['PolicyDocument']['Statement'])
+        self.by_sid = {s.get('Sid'): s for s in statements}
 
-    def test_every_allowed_service_is_denied_outside_lambda(self):
+    def test_outside_lambda_everything_is_denied_but_one_action(self):
         deny = self.by_sid.get('OnlyFromLambdaCode')
         self.assertIsNotNone(
-            deny, 'OnlyFromLambdaCode is gone from the boundary. Without it, a '
-                  'role created with an attacker-chosen trust policy is usable '
-                  'by whoever assumes it.')
-
-        denied = _services(_as_list(deny.get('Action')))
-        allowed = set()
-        for statement in self.statements:
-            if statement.get('Effect') != 'Allow':
-                continue
-            allowed |= _services(_as_list(statement.get('Action')))
-
-        missing = sorted(allowed - denied - DELIBERATELY_NOT_DENIED)
-        self.assertEqual(
-            [], missing,
-            f'the boundary allows {missing} but OnlyFromLambdaCode does not deny '
-            f'them, so a principal holding one of these roles outside a Lambda '
-            f'keeps those permissions. Add them to that Deny, or to '
-            f'DELIBERATELY_NOT_DENIED with a reason.')
-
-    def test_the_deny_is_conditioned_on_the_request_coming_from_lambda(self):
-        deny = self.by_sid['OnlyFromLambdaCode']
-        self.assertEqual(
-            {'Null': {'lambda:SourceFunctionArn': 'true'}}, deny.get('Condition'),
-            'OnlyFromLambdaCode must fire exactly when lambda:SourceFunctionArn '
-            'is absent. Any other condition changes what it protects.')
+            deny, 'OnlyFromLambdaCode is gone. Without it, a role created with '
+                  'an attacker-chosen trust policy is usable by whoever '
+                  'assumes it.')
         self.assertEqual('Deny', deny.get('Effect'))
+        self.assertEqual(FROM_LAMBDA_ONLY, deny.get('Condition'))
+        self.assertEqual('*', deny.get('Resource'))
 
-    def test_kms_is_bounded_to_the_lambda_environment_key(self):
-        # kms is excluded from the Deny above so a function can start, so this
-        # is the statement that keeps the exclusion from meaning "any ciphertext
-        # in the account".
-        kms = self.by_sid.get('KmsOnlyTheLambdaEnvironmentKey')
-        self.assertIsNotNone(
-            kms, 'kms is left out of OnlyFromLambdaCode so that Lambda can '
-                 'decrypt environment variables at init. Without '
-                 'KmsOnlyTheLambdaEnvironmentKey that leaves kms:Decrypt open '
-                 'on anything the account can decrypt.')
-        self.assertEqual('Deny', kms.get('Effect'))
-        self.assertIn('kms', _services(_as_list(kms.get('Action'))))
-        self.assertIsNotNone(
-            kms.get('NotResource'),
-            'this statement has to be expressed with NotResource; with Resource '
-            'it would deny the init-time decrypt as well.')
+        # NotAction, not Action: the deny has to be total so it cannot drift
+        # from the Allow statements above it. An enumerated Action list stopped
+        # protecting logs the moment logs were added to the Allows.
+        self.assertIsNone(
+            deny.get('Action'),
+            'this must be expressed with NotAction. An Action list only covers '
+            'what it enumerates, and silently stops protecting any permission '
+            'added to the boundary later.')
         self.assertEqual(
-            {'Null': {'lambda:SourceFunctionArn': 'true'}}, kms.get('Condition'))
+            ['kms:Decrypt'], _as_list(deny.get('NotAction')),
+            'kms:Decrypt is the only exemption that belongs here, and it is '
+            'required: Lambda decrypts environment variables under the '
+            'execution role before any function code runs. Anything else '
+            'exempted is a permission a principal outside Lambda keeps.')
+
+    def test_the_exempt_decrypt_is_bounded_to_one_key(self):
+        kms = self.by_sid.get('KmsDecryptOnlyTheLambdaEnvironmentKey')
+        self.assertIsNotNone(
+            kms, 'kms:Decrypt is exempted from the deny above, so without this '
+                 'statement it applies to every key in the account.')
+        self.assertEqual('Deny', kms.get('Effect'))
+        self.assertEqual(FROM_LAMBDA_ONLY, kms.get('Condition'))
+        self.assertEqual(
+            ['kms:Decrypt'], _as_list(kms.get('Action')),
+            'kms:* here would leave every KMS action available on the '
+            'permitted key, which every function in the account shares.')
+        self.assertIsNone(
+            kms.get('Resource'),
+            'this has to be NotResource; with Resource it would deny the '
+            'init-time decrypt as well and stop functions starting.')
+
+        not_resource = _as_list(kms.get('NotResource'))
+        self.assertEqual(1, len(not_resource))
+        built = _tagged(not_resource[0], 'Sub')
+        self.assertIsNotNone(
+            built,
+            'the key ARN must be built with !Sub from the stack, not written '
+            'literally, so it cannot name a key in another account.')
+        for required in ('${AWS::Region}', '${AWS::AccountId}'):
+            self.assertIn(required, built,
+                          f'the ARN must derive {required} from the stack.')
+
+    def test_the_key_parameter_cannot_name_a_key_elsewhere(self):
+        spec = self.template['Parameters']['LambdaEnvironmentKeyId']
+        pattern = spec.get('AllowedPattern', '')
+        self.assertTrue(pattern, 'LambdaEnvironmentKeyId needs an AllowedPattern.')
+        compiled = re.compile(pattern)
+        self.assertIsNotNone(
+            compiled.fullmatch(str(spec['Default'])),
+            'the pattern rejects its own Default.')
+        for hostile in ['*', '?', '.*', '../x', 'alias/aws/lambda',
+                        'arn:aws:kms:us-east-1:111122223333:key/'
+                        'a2d3368a-c5ac-452d-9d37-a67938a7a3c4']:
+            self.assertIsNone(
+                compiled.fullmatch(hostile),
+                f'LambdaEnvironmentKeyId accepts {hostile!r}, which would let '
+                f'the exemption point somewhere other than this account\'s '
+                f'aws/lambda key.')
 
 
 if __name__ == '__main__':

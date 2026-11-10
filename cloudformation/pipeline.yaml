@@ -41,19 +41,20 @@ Parameters:
       ses:SendEmail to this identity, so a compromised application role cannot
       send mail as any other verified identity in the account.
 
-  LambdaEnvironmentKeyArn:
+  LambdaEnvironmentKeyId:
     Type: String
-    Default: arn:aws:kms:us-west-2:079695411357:key/a2d3368a-c5ac-452d-9d37-a67938a7a3c4
-    AllowedPattern: '^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]+$'
+    Default: a2d3368a-c5ac-452d-9d37-a67938a7a3c4
+    AllowedPattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     ConstraintDescription: >-
-      Must be a KMS key ARN. No wildcards: it is interpolated into a NotResource,
-      where a wildcard would widen rather than narrow the Deny it appears in.
+      Must be a bare KMS key id, not an ARN or an alias. The account and region
+      come from the template, so this cannot name a key outside this account.
     Description: >-
-      The AWS managed aws/lambda key, which Lambda uses to encrypt function
-      environment variables. The permissions boundary allows these roles to use
-      this key outside a Lambda and nothing else, because the decryption Lambda
-      performs at init runs under the execution role before any function code
-      does. Resolve it with: aws kms describe-key --key-id alias/aws/lambda
+      Key id of the AWS managed aws/lambda key, which Lambda uses to encrypt
+      function environment variables. Outside a Lambda the permissions boundary
+      lets these roles decrypt with this key and do nothing else, because the
+      decryption Lambda performs at init runs under the execution role before
+      any function code does. Resolve it with:
+      aws kms describe-key --key-id alias/aws/lambda --query KeyMetadata.KeyId
 
   DomainName:
     Type: String
@@ -342,54 +343,42 @@ Resources:
           # lambda:SourceFunctionArn set, so the function could not start. KMS
           # authorises that through the key policy rather than an identity
           # Allow, which is why it worked until an explicit Deny was added.
-          # Denies every service this boundary grants, rather than
-          # everything-with-a-carve-out. Two earlier shapes failed: 'Action: *'
-          # blocked the environment variable decryption Lambda performs at init
-          # under the execution role and took the watchdog down, and
-          # 'NotAction: kms:Decrypt' left kms:Decrypt open on any ciphertext in
-          # the account. CloudTrail shows that init-time call carries no
-          # kms:ViaService and no encryption context, so it cannot be
-          # distinguished by condition - which leaves scoping the deny to the
-          # granted services as the shape that holds.
+          # Outside a Lambda these roles may do exactly one thing: decrypt
+          # with the key Lambda uses for environment variables. Nothing else,
+          # in any service.
           #
-          # The obvious hazard is drift: an Allow added above and not added here
-          # is silently unprotected, which is how the log write path was briefly
-          # exposed. tests/boundary_lambda_origin_test.py fails if any service
-          # this boundary allows is missing from this list, so the two cannot
-          # come apart.
+          # Three earlier shapes were wrong, each caught before or just after
+          # deploying. 'Action: *' denied the environment variable decryption
+          # Lambda performs at init under the execution role, so the function
+          # could not start - that took the feed watchdog down. Conditioning the
+          # exception on kms:ViaService failed the same way: CloudTrail shows
+          # that request carries no ViaService, no encryption context, and
+          # arrives as a plain KMS call, so there is nothing on it to match.
+          # Enumerating the granted services instead left kms:* open on the
+          # shared key, and drifted the moment an Allow was added.
           #
-          # Log actions are included. Lambda sets lambda:SourceFunctionArn on a
-          # function's own log writes - verified by probe, the function's output
-          # still reaches CloudWatch - so this does not silence anything, and it
-          # stops a principal outside Lambda forging lines into the collector's
-          # log, which the watchdog reads into a model prompt and an e-mail.
+          # So: deny everything except kms:Decrypt, then bound kms:Decrypt to
+          # the one key. The pair is total, cannot drift from the Allows above,
+          # and leaves init working.
           - Sid: OnlyFromLambdaCode
             Effect: Deny
-            Action:
-              - s3:*
-              - dynamodb:*
-              - secretsmanager:*
-              - ses:*
-              - ssm:*
-              - bedrock:*
-              - cloudfront:*
-              - route53:*
-              - acm:*
-              - logs:*
+            NotAction:
+              - kms:Decrypt
             Resource: '*'
             Condition:
               'Null':
                 lambda:SourceFunctionArn: 'true'
-          # kms is deliberately absent above, because the init-time decrypt must
-          # survive. This bounds what that leaves open: outside a Lambda, the
-          # only key these roles may touch is the one Lambda encrypts
-          # environment variables with. KMS authorises through the key policy
-          # rather than an identity Allow, so without this a role held outside
-          # Lambda could decrypt any ciphertext the account can.
-          - Sid: KmsOnlyTheLambdaEnvironmentKey
+          # The exemption above is an action, so it would otherwise apply to
+          # every key in the account. aws/lambda is shared by every function, so
+          # this is what stops a role held outside a Lambda decrypting another
+          # function's environment variables, or any other ciphertext.
+          # NotResource, because Resource would deny the init decrypt as well.
+          # The ARN is built from this account and region, so no parameter value
+          # can aim the exemption at some other key.
+          - Sid: KmsDecryptOnlyTheLambdaEnvironmentKey
             Effect: Deny
-            Action: kms:*
-            NotResource: !Ref LambdaEnvironmentKeyArn
+            Action: kms:Decrypt
+            NotResource: !Sub 'arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/${LambdaEnvironmentKeyId}'
             Condition:
               'Null':
                 lambda:SourceFunctionArn: 'true'
