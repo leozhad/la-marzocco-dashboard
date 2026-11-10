@@ -1,6 +1,16 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: 'Serverless La Marzocco Dashboard - Main Infrastructure'
 
+# Note on inline policies. A compliance scan flags every inline role policy
+# below (IAM_NO_INLINE_POLICY_CHECK). That rule is about reuse and versioning,
+# which matter for a high-privilege shared policy - the deploy role's own
+# permissions are customer-managed policies for exactly that reason. These roles
+# are the opposite case: each belongs to one Lambda and is deleted with it, and
+# an inline policy cannot be attached to another principal by accident, which a
+# managed policy can. Converting them would also mean an update that detaches
+# working permissions from a live function to reattach them in another form, for
+# no reduction in access. Left inline deliberately.
+
 Parameters:
   ProjectName:
     Type: String
@@ -56,7 +66,19 @@ Parameters:
     Type: String
     Description: Name of the Secrets Manager secret containing La Marzocco credentials
 
+  AppRoleBoundaryArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Permissions boundary applied to every role below, supplied by the deployment
+      pipeline. It caps what these roles can do regardless of the policies written
+      here, so widening a policy below has no effect until the boundary is widened
+      too. Left empty only for a local template check; the deploy role is not
+      allowed to create a role without it.
+
 Conditions:
+  HasRoleBoundary: !Not [!Equals [!Ref AppRoleBoundaryArn, '']]
+
   # Everything reachable from the internet for the grinder feature exists only while
   # this is true: the API, its CloudFront route, and the origin secret. With it off
   # the site exposes nothing grinder-related at all.
@@ -102,6 +124,7 @@ Resources:
   RandomSuffixFunctionRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -243,6 +266,7 @@ Resources:
   HostedZoneLookupRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -404,6 +428,7 @@ Resources:
   CertificateFunctionRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -558,6 +583,7 @@ Resources:
   LambdaExecutionRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
       RoleName: !Sub '${ProjectName}-lambda-role'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -693,6 +719,7 @@ Resources:
   WatchdogExecutionRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
       RoleName: !Sub '${ProjectName}-feed-watchdog-role'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -719,10 +746,16 @@ Resources:
                   - ssm:GetParameter
                   - ssm:PutParameter
                 Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/feed-watchdog/state'
+              # A log group's Arn attribute already ends in ':*', which is the
+              # form FilterLogEvents matches. Appending another ':*' produced
+              # '...updater:*:*', which matches nothing, so every attempt to read
+              # the collector's log was denied. The watchdog swallows that error,
+              # so instead of failing it reported 'the collector never ran' for
+              # any stale feed, whatever the real cause.
               - Effect: Allow
                 Action:
                   - logs:FilterLogEvents
-                Resource: !Sub '${LambdaLogGroup.Arn}:*'
+                Resource: !GetAtt LambdaLogGroup.Arn
               - Effect: Allow
                 Action:
                   - bedrock:InvokeModel
@@ -865,6 +898,7 @@ Resources:
   EspressoLogFunctionRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
