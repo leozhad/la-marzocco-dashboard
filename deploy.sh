@@ -15,15 +15,6 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Stack name
-STACK_NAME="la-marzocco-dashboard"
-
-# The pipeline stack owns the shared secret and the permissions boundary that
-# every application role carries. A manual deploy must pass the same values the
-# pipeline does, so take them from its exports instead of guessing.
-PIPELINE_STACK="la-marzocco-deployment-pipeline"
-EXPECTED_BOUNDARY_SUFFIX=":policy/${PIPELINE_STACK}-app-role-boundary"
-
 # Check if .env file exists
 if [ ! -f .env ]; then
     echo -e "${RED}Error: .env file not found.${NC}"
@@ -36,10 +27,35 @@ if [ ! -f .env ]; then
     exit 1
 fi
 
-# Load environment variables. PIPELINE_STACK is set above and must not be
-# overridable from here, or the boundary could be sourced from another stack.
-source .env
-PIPELINE_STACK="la-marzocco-deployment-pipeline"
+# Read only the two settings this script accepts, rather than sourcing .env.
+# Sourcing it would let the file define or overwrite any variable here, which
+# includes the constants that enforce the permissions boundary - and re-pinning
+# them one at a time afterwards is the kind of fix that holds until someone adds
+# a third constant. Reading named keys removes the whole class instead.
+read_env_value() {
+    # Capture the whole value, then only strip a trailing comment, surrounding
+    # whitespace, and quotes that wrap the entire value. Deliberately not
+    # stopping at the first quote: that silently truncated
+    # 'evil.example"; rm -rf /' to the valid-looking 'evil.example', so the
+    # script would have deployed something other than what was written. Anything
+    # unexpected is left intact for validation to reject.
+    sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=(.*)$/\2/p" .env \
+        | tail -n 1 \
+        | sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' \
+        | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/'
+}
+
+AWS_REGION="$(read_env_value AWS_REGION)"
+DOMAIN_NAME="$(read_env_value DOMAIN_NAME)"
+
+# Everything below is fixed by this script and cannot come from .env. readonly
+# so that a later edit cannot reintroduce the override either.
+readonly STACK_NAME="la-marzocco-dashboard"
+# The pipeline stack owns the shared secret and the permissions boundary that
+# every application role carries. A manual deploy must pass the same values the
+# pipeline does, so take them from its exports instead of guessing.
+readonly PIPELINE_STACK="la-marzocco-deployment-pipeline"
+readonly EXPECTED_BOUNDARY_SUFFIX=":policy/la-marzocco-deployment-pipeline-app-role-boundary"
 
 # Check required variables
 required_vars=("AWS_REGION" "DOMAIN_NAME")
@@ -49,6 +65,17 @@ for var in "${required_vars[@]}"; do
         exit 1
     fi
 done
+
+# Validate before use: the region selects which account's stack the boundary is
+# read from, and the domain ends up in a CloudFormation parameter.
+if ! printf '%s' "$AWS_REGION" | grep -qE '^[a-z]{2}(-[a-z]+)+-[0-9]$'; then
+    echo -e "${RED}Error: AWS_REGION is not a valid region name: $AWS_REGION${NC}"
+    exit 1
+fi
+if ! printf '%s' "$DOMAIN_NAME" | grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'; then
+    echo -e "${RED}Error: DOMAIN_NAME is not a valid domain name: $DOMAIN_NAME${NC}"
+    exit 1
+fi
 
 echo -e "${BLUE}Configuration:${NC}"
 echo "  AWS Region: $AWS_REGION"
