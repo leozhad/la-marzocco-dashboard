@@ -626,7 +626,6 @@ Resources:
               - iam:GetRole
               - iam:UpdateRole
               - iam:UpdateRoleDescription
-              - iam:UpdateAssumeRolePolicy
               - iam:PutRolePolicy
               - iam:DeleteRolePolicy
               - iam:GetRolePolicy
@@ -662,6 +661,15 @@ Resources:
           - Sid: NeverEscapeBoundary
             Effect: Deny
             Action:
+              # Re-pointing a trust policy at an external principal would let it
+              # assume the role and inherit everything the boundary permits: the
+              # La Marzocco secret, the site bucket, the log table, SES and
+              # Bedrock. The boundary cannot prevent that, because it governs the
+              # role's permissions and not its trust. The cost of denying it is
+              # that a deliberate trust policy change needs an administrator
+              # rather than a pipeline run, which has never been needed: every
+              # role here is assumed only by lambda.amazonaws.com.
+              - iam:UpdateAssumeRolePolicy
               - iam:DeleteRolePermissionsBoundary
               - iam:CreateUser
               - iam:CreateAccessKey
