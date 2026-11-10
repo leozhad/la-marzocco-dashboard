@@ -328,29 +328,28 @@ Resources:
           # lambda:SourceFunctionArn set, so the function could not start. KMS
           # authorises that through the key policy rather than an identity
           # Allow, which is why it worked until an explicit Deny was added.
-          # Leaving kms out keeps Lambda's own plumbing untouched. Logs are
-          # split rather than exempted wholesale: reading them is the data
-          # exposure, since the collector's log carries shot detail, so
-          # FilterLogEvents is denied like any other read. CreateLogGroup,
-          # CreateLogStream and PutLogEvents stay out of the deny because they
-          # are how a function logs at all, and forging a log line is worth far
-          # less than a function that cannot start.
+          # Expressed as NotAction so the guarantee is "nothing at all
+          # outside a Lambda", with one carve-out, rather than a list of
+          # services that has to be kept in step with the Allows above. An
+          # enumerated deny silently stops protecting any permission added
+          # later, which is how the log write path came to be exposed.
+          #
+          # kms:Decrypt is the single exception, and it is required: Lambda
+          # decrypts a function's environment variables with the aws/lambda key
+          # under the execution role, before any function code runs and so
+          # without lambda:SourceFunctionArn set. Denying it stops the function
+          # starting at all - it took the feed watchdog down once. KMS
+          # authorises that call through the key policy rather than an identity
+          # Allow, which is why it worked until an explicit Deny existed.
+          #
+          # Log writes need no carve-out: Lambda sets the key on those, which is
+          # verified, so a principal outside Lambda cannot forge log lines. That
+          # matters because the watchdog reads the collector's log and passes it
+          # into a model prompt and an e-mail.
           - Sid: OnlyFromLambdaCode
             Effect: Deny
-            Action:
-              - s3:*
-              - dynamodb:*
-              - secretsmanager:*
-              - ses:*
-              - ssm:*
-              - bedrock:*
-              - cloudfront:*
-              - route53:*
-              - acm:*
-              - logs:FilterLogEvents
-              - logs:GetLogEvents
-              - logs:StartQuery
-              - logs:GetQueryResults
+            NotAction:
+              - kms:Decrypt
             Resource: '*'
             Condition:
               'Null':
