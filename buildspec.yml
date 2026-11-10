@@ -8,6 +8,10 @@ phases:
     commands:
       - echo "Installing build dependencies..."
       - pip install --upgrade pip
+      # Test-only dependency, installed outside the Lambda package on purpose so
+      # it is not zipped into the function. Used by
+      # tests/parameter_constraint_test.py to parse the CloudFormation templates.
+      - pip install pyyaml
 
   pre_build:
     commands:

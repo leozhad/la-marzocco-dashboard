@@ -15,13 +15,30 @@ Parameters:
   ProjectName:
     Type: String
     Default: la-marzocco-dashboard
+    MinLength: 3
+    MaxLength: 40
+    AllowedPattern: '^[a-z][a-z0-9-]*[a-z0-9]$'
+    ConstraintDescription: >-
+      Lowercase letters, digits and hyphens. Interpolated into resource names
+      and into IAM policy ARNs, so a wildcard would widen them. The deployment
+      pipeline's policies are scoped to the la-marzocco-dashboard- prefix, so
+      changing this also requires changing those.
     Description: Name of the project
   
   DomainName:
     Type: String
     Description: Domain name for the dashboard (must have existing Route53 hosted zone)
     Default: espresso.leozh.net
-    ConstraintDescription: Must be a valid domain name with an existing Route53 hosted zone
+    MinLength: 4
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    ConstraintDescription: >-
+      Must be a plain lowercase domain name. This value is interpolated into an
+      IAM condition that restricts DNS writes, so a '*' or '?' would widen that
+      condition to every record in every hosted zone in the account. Lowercase
+      because Route53 normalises record names to lowercase and StringLike is
+      case sensitive, so an upper-case value would match nothing and DNS writes
+      would fail instead. It must also have an existing Route53
+      hosted zone.
   
   Environment:
     Type: String
@@ -35,6 +52,11 @@ Parameters:
   AlertRecipient:
     Type: String
     Default: leozh@leozh.net
+    MinLength: 6
+    AllowedPattern: '^[A-Za-z0-9._%+-]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    ConstraintDescription: >-
+      Must be a plain e-mail address. No wildcards: it is interpolated into an
+      SES resource ARN in the watchdog's policy.
     Description: Mailbox that receives feed-watchdog alerts
 
   AlertSender:
@@ -45,6 +67,12 @@ Parameters:
   AlertSenderDomain:
     Type: String
     Default: leozh.net
+    MinLength: 4
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    ConstraintDescription: >-
+      Must be a plain domain name. No wildcards: it is interpolated into an SES
+      resource ARN in the watchdog's policy, and must also match the domain the
+      permissions boundary pins, or alerts stop being delivered.
     Description: Verified SES domain identity the watchdog may send from (prerequisite, not created here)
 
   WatchdogExplainModelId:
@@ -64,21 +92,37 @@ Parameters:
 
   LaMarzoccoSecretName:
     Type: String
-    Description: Name of the Secrets Manager secret containing La Marzocco credentials
+    MinLength: 20
+    AllowedPattern: '^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$'
+    ConstraintDescription: >-
+      Must be a full Secrets Manager ARN. Interpolated into the collector's IAM
+      policy as a Resource, so a wildcard here would widen which secrets it can
+      read.
+    Description: ARN of the Secrets Manager secret containing La Marzocco credentials
 
   AppRoleBoundaryArn:
     Type: String
-    Default: ''
+    MinLength: 1
+    AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:policy/la-marzocco-deployment-pipeline-app-role-boundary$'
+    ConstraintDescription: >-
+      Must be the ARN of the la-marzocco-deployment-pipeline-app-role-boundary
+      policy. Pinned by name on purpose: accepting any customer managed policy
+      would let a deployer pointed at another stack's exports supply a
+      permissive boundary and nullify the control. If the pipeline stack is ever
+      renamed, this pattern has to change with it.
     Description: >-
       Permissions boundary applied to every role below, supplied by the deployment
       pipeline. It caps what these roles can do regardless of the policies written
       here, so widening a policy below has no effect until the boundary is widened
-      too. Left empty only for a local template check; the deploy role is not
-      allowed to create a role without it.
+      too.
+
+      Deliberately required with no default. The deploy role may write any inline
+      policy onto these roles and pass them to Lambda, and IAM has no condition
+      key for policy content, so this boundary is the only cap on that. An
+      optional boundary would mean a deploy that merely forgot the parameter
+      silently produced six unconstrained roles.
 
 Conditions:
-  HasRoleBoundary: !Not [!Equals [!Ref AppRoleBoundaryArn, '']]
-
   # Everything reachable from the internet for the grinder feature exists only while
   # this is true: the API, its CloudFront route, and the origin secret. With it off
   # the site exposes nothing grinder-related at all.
@@ -124,7 +168,7 @@ Resources:
   RandomSuffixFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -266,7 +310,7 @@ Resources:
   HostedZoneLookupRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -428,7 +472,7 @@ Resources:
   CertificateFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -447,14 +491,28 @@ Resources:
                 Action:
                   - acm:RequestCertificate
                   - acm:DescribeCertificate
-                  - acm:DeleteCertificate
                   - acm:ListCertificates
+                  # acm:DeleteCertificate is deliberately not granted. Deleting a
+                  # certificate is a TLS outage, this account holds several for
+                  # unrelated domains, and this function's Delete path already
+                  # tolerates cleanup failing - it logs and reports success. The
+                  # cost is an orphaned certificate if the stack is deleted.
                 Resource: '*'
               - Effect: Allow
-                Action:
-                  - route53:ChangeResourceRecordSets
-                  - route53:GetChange
+                Action: route53:GetChange
                 Resource: '*'
+              - Effect: Allow
+                Action: route53:ChangeResourceRecordSets
+                Resource: '*'
+                Condition:
+                  # The permissions boundary restricts this to the dashboard's
+                  # own subdomain anyway; stating it here too means the role
+                  # reads as what it is allowed to do rather than relying on the
+                  # boundary to be the only cap.
+                  ForAllValues:StringLike:
+                    route53:ChangeResourceRecordSetsNormalizedRecordNames:
+                      - !Ref DomainName
+                      - !Sub '*.${DomainName}'
 
   # CloudFront distribution
   CloudFrontDistribution:
@@ -583,7 +641,7 @@ Resources:
   LambdaExecutionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       RoleName: !Sub '${ProjectName}-lambda-role'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -719,7 +777,7 @@ Resources:
   WatchdogExecutionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       RoleName: !Sub '${ProjectName}-feed-watchdog-role'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -898,7 +956,7 @@ Resources:
   EspressoLogFunctionRole:
     Type: AWS::IAM::Role
     Properties:
-      PermissionsBoundary: !If [HasRoleBoundary, !Ref AppRoleBoundaryArn, !Ref 'AWS::NoValue']
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:

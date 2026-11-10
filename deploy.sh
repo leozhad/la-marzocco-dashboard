@@ -15,25 +15,50 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Stack name
-STACK_NAME="la-marzocco-dashboard"
-
 # Check if .env file exists
 if [ ! -f .env ]; then
-    echo -e "${RED}Error: .env file not found. Please create it with your La Marzocco credentials.${NC}"
+    echo -e "${RED}Error: .env file not found.${NC}"
     echo "Required variables:"
-    echo "  LAMARZOCCO_USERNAME=your_username"
-    echo "  LAMARZOCCO_PASSWORD=your_password"
     echo "  AWS_REGION=us-west-2"
     echo "  DOMAIN_NAME=espresso.leozh.net"
+    echo
+    echo "La Marzocco credentials are no longer passed here. They live in the"
+    echo "pipeline stack's secret, which this script looks up."
     exit 1
 fi
 
-# Load environment variables
-source .env
+# Read only the two settings this script accepts, rather than sourcing .env.
+# Sourcing it would let the file define or overwrite any variable here, which
+# includes the constants that enforce the permissions boundary - and re-pinning
+# them one at a time afterwards is the kind of fix that holds until someone adds
+# a third constant. Reading named keys removes the whole class instead.
+read_env_value() {
+    # Capture the whole value, then only strip a trailing comment, surrounding
+    # whitespace, and quotes that wrap the entire value. Deliberately not
+    # stopping at the first quote: that silently truncated
+    # 'evil.example"; rm -rf /' to the valid-looking 'evil.example', so the
+    # script would have deployed something other than what was written. Anything
+    # unexpected is left intact for validation to reject.
+    sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=(.*)$/\2/p" .env \
+        | tail -n 1 \
+        | sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' \
+        | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/'
+}
+
+AWS_REGION="$(read_env_value AWS_REGION)"
+DOMAIN_NAME="$(read_env_value DOMAIN_NAME)"
+
+# Everything below is fixed by this script and cannot come from .env. readonly
+# so that a later edit cannot reintroduce the override either.
+readonly STACK_NAME="la-marzocco-dashboard"
+# The pipeline stack owns the shared secret and the permissions boundary that
+# every application role carries. A manual deploy must pass the same values the
+# pipeline does, so take them from its exports instead of guessing.
+readonly PIPELINE_STACK="la-marzocco-deployment-pipeline"
+readonly EXPECTED_BOUNDARY_SUFFIX=":policy/la-marzocco-deployment-pipeline-app-role-boundary"
 
 # Check required variables
-required_vars=("LAMARZOCCO_USERNAME" "LAMARZOCCO_PASSWORD" "AWS_REGION" "DOMAIN_NAME")
+required_vars=("AWS_REGION" "DOMAIN_NAME")
 for var in "${required_vars[@]}"; do
     if [ -z "${!var}" ]; then
         echo -e "${RED}Error: $var is not set in .env file${NC}"
@@ -41,10 +66,21 @@ for var in "${required_vars[@]}"; do
     fi
 done
 
+# Validate before use: the region selects which account's stack the boundary is
+# read from, and the domain ends up in a CloudFormation parameter.
+if ! printf '%s' "$AWS_REGION" | grep -qE '^[a-z]{2}(-[a-z]+)+-[0-9]$'; then
+    echo -e "${RED}Error: AWS_REGION is not a valid region name: $AWS_REGION${NC}"
+    exit 1
+fi
+if ! printf '%s' "$DOMAIN_NAME" | grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'; then
+    echo -e "${RED}Error: DOMAIN_NAME is not a valid domain name: $DOMAIN_NAME${NC}"
+    exit 1
+fi
+
 echo -e "${BLUE}Configuration:${NC}"
 echo "  AWS Region: $AWS_REGION"
 echo "  Domain: $DOMAIN_NAME"
-echo "  La Marzocco User: $LAMARZOCCO_USERNAME"
+echo "  Pipeline stack: $PIPELINE_STACK"
 echo "  Stack Name: $STACK_NAME"
 echo ""
 
@@ -75,6 +111,41 @@ echo -e "${GREEN}✅ Lambda package created${NC}"
 echo -e "${YELLOW}Step 2: Updating parameters file...${NC}"
 
 # Create parameters file with actual values
+lookup_export() {
+    aws cloudformation describe-stacks \
+        --stack-name "$PIPELINE_STACK" \
+        --region "$AWS_REGION" \
+        --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" \
+        --output text 2>/dev/null
+}
+
+SECRET_ARN="$(lookup_export LaMarzoccoSecretName)"
+BOUNDARY_ARN="$(lookup_export AppRoleBoundaryArn)"
+
+# Refuse to deploy rather than deploy roles with no permissions boundary. The
+# boundary is the only cap on what the deploy role can grant those roles, so a
+# deploy that silently omitted it would hand out six unconstrained roles.
+for pair in "LaMarzoccoSecretName:$SECRET_ARN" "AppRoleBoundaryArn:$BOUNDARY_ARN"; do
+    if [ -z "${pair#*:}" ] || [ "${pair#*:}" = "None" ]; then
+        echo -e "${RED}Error: ${pair%%:*} is not exported by stack $PIPELINE_STACK.${NC}"
+        echo "Deploy cloudformation/pipeline.yaml first; it owns both values."
+        exit 1
+    fi
+done
+
+# Confirm the boundary is the one this pipeline owns and not some other policy
+# that happens to be exported under that name. main.yaml pins this too; failing
+# here gives a readable error instead of a CloudFormation parameter rejection.
+case "$BOUNDARY_ARN" in
+    *"$EXPECTED_BOUNDARY_SUFFIX") ;;
+    *)
+        echo -e "${RED}Error: unexpected permissions boundary: $BOUNDARY_ARN${NC}"
+        echo "Expected an ARN ending in $EXPECTED_BOUNDARY_SUFFIX"
+        exit 1
+        ;;
+esac
+echo "  Permissions boundary: $BOUNDARY_ARN"
+
 cat > cloudformation/parameters.json << EOF
 [
   {
@@ -90,12 +161,12 @@ cat > cloudformation/parameters.json << EOF
     "ParameterValue": "production"
   },
   {
-    "ParameterKey": "LaMarzoccoUsername",
-    "ParameterValue": "$LAMARZOCCO_USERNAME"
+    "ParameterKey": "LaMarzoccoSecretName",
+    "ParameterValue": "$SECRET_ARN"
   },
   {
-    "ParameterKey": "LaMarzoccoPassword",
-    "ParameterValue": "$LAMARZOCCO_PASSWORD"
+    "ParameterKey": "AppRoleBoundaryArn",
+    "ParameterValue": "$BOUNDARY_ARN"
   }
 ]
 EOF
