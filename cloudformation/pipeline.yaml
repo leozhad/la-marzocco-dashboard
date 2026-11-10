@@ -41,21 +41,6 @@ Parameters:
       ses:SendEmail to this identity, so a compromised application role cannot
       send mail as any other verified identity in the account.
 
-  LambdaEnvironmentKeyId:
-    Type: String
-    Default: a2d3368a-c5ac-452d-9d37-a67938a7a3c4
-    AllowedPattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    ConstraintDescription: >-
-      Must be a bare KMS key id, not an ARN or an alias. The account and region
-      come from the template, so this cannot name a key outside this account.
-    Description: >-
-      Key id of the AWS managed aws/lambda key, which Lambda uses to encrypt
-      function environment variables. Outside a Lambda the permissions boundary
-      lets these roles decrypt with this key and do nothing else, because the
-      decryption Lambda performs at init runs under the execution role before
-      any function code does. Resolve it with:
-      aws kms describe-key --key-id alias/aws/lambda --query KeyMetadata.KeyId
-
   DomainName:
     Type: String
     Description: Domain name for the dashboard
@@ -368,20 +353,32 @@ Resources:
             Condition:
               'Null':
                 lambda:SourceFunctionArn: 'true'
-          # The exemption above is an action, so it would otherwise apply to
-          # every key in the account. aws/lambda is shared by every function, so
-          # this is what stops a role held outside a Lambda decrypting another
-          # function's environment variables, or any other ciphertext.
-          # NotResource, because Resource would deny the init decrypt as well.
-          # The ARN is built from this account and region, so no parameter value
-          # can aim the exemption at some other key.
-          - Sid: KmsDecryptOnlyTheLambdaEnvironmentKey
+          # The exemption above is an action, so on its own it would apply to
+          # anything decryptable. Bounding it by key is not enough: aws/lambda is
+          # one key shared by every function in the account, including other
+          # projects', so a key-scoped exemption would still permit reading
+          # their environment variables.
+          #
+          # Lambda passes an encryption context naming the function whose
+          # variables it is decrypting - verified by CloudTrail on a successful
+          # init: {"aws:lambda:FunctionArn": "...:function:<name>"} - and the
+          # context is cryptographically bound to the ciphertext, so it cannot
+          # be claimed for ciphertext that was not encrypted with it. Requiring
+          # it to name one of this project's functions is therefore what limits
+          # the exemption to this project's own environment variables.
+          #
+          # Resource is '*' here because the restriction is the context, not the
+          # key. The init-time decrypt satisfies the context and is unaffected.
+          - Sid: KmsDecryptOnlyOurOwnEnvironmentVariables
             Effect: Deny
             Action: kms:Decrypt
-            NotResource: !Sub 'arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/${LambdaEnvironmentKeyId}'
+            Resource: '*'
             Condition:
               'Null':
                 lambda:SourceFunctionArn: 'true'
+              StringNotLike:
+                'kms:EncryptionContext:aws:lambda:FunctionArn':
+                  - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:la-marzocco-dashboard-*'
           # Nothing in this stack needs IAM, and a role that could edit IAM could
           # escape the boundary by editing the boundary. Deny beats any Allow.
           - Sid: NeverIam

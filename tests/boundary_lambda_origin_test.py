@@ -14,9 +14,12 @@ had and that was wrong:
   enumerated service list           left kms:* open, and drifted from the Allows
   kms:* on the permitted key        full KMS on a key every function shares
   key ARN as a free-form parameter  could aim the exemption at another key
+  exemption bounded by key only     aws/lambda is one key shared by every
+                                    function in the account, so scoping to it
+                                    still permitted reading other projects'
+                                    environment variables
 """
 import os
-import re
 import unittest
 
 import yaml
@@ -92,49 +95,51 @@ class BoundaryLambdaOriginTest(unittest.TestCase):
             'execution role before any function code runs. Anything else '
             'exempted is a permission a principal outside Lambda keeps.')
 
-    def test_the_exempt_decrypt_is_bounded_to_one_key(self):
-        kms = self.by_sid.get('KmsDecryptOnlyTheLambdaEnvironmentKey')
+    def test_the_exempt_decrypt_is_bounded_to_our_own_functions(self):
+        kms = self.by_sid.get('KmsDecryptOnlyOurOwnEnvironmentVariables')
         self.assertIsNotNone(
             kms, 'kms:Decrypt is exempted from the deny above, so without this '
-                 'statement it applies to every key in the account.')
+                 'statement it applies to anything decryptable.')
         self.assertEqual('Deny', kms.get('Effect'))
-        self.assertEqual(FROM_LAMBDA_ONLY, kms.get('Condition'))
         self.assertEqual(
             ['kms:Decrypt'], _as_list(kms.get('Action')),
-            'kms:* here would leave every KMS action available on the '
-            'permitted key, which every function in the account shares.')
-        self.assertIsNone(
-            kms.get('Resource'),
-            'this has to be NotResource; with Resource it would deny the '
-            'init-time decrypt as well and stop functions starting.')
+            'kms:* here would leave every KMS action available.')
 
-        not_resource = _as_list(kms.get('NotResource'))
-        self.assertEqual(1, len(not_resource))
-        built = _tagged(not_resource[0], 'Sub')
-        self.assertIsNotNone(
-            built,
-            'the key ARN must be built with !Sub from the stack, not written '
-            'literally, so it cannot name a key in another account.')
-        for required in ('${AWS::Region}', '${AWS::AccountId}'):
-            self.assertIn(required, built,
-                          f'the ARN must derive {required} from the stack.')
+        condition = kms.get('Condition') or {}
+        self.assertEqual(
+            FROM_LAMBDA_ONLY['Null'], condition.get('Null'),
+            'this must apply only when the request is not from a Lambda.')
 
-    def test_the_key_parameter_cannot_name_a_key_elsewhere(self):
-        spec = self.template['Parameters']['LambdaEnvironmentKeyId']
-        pattern = spec.get('AllowedPattern', '')
-        self.assertTrue(pattern, 'LambdaEnvironmentKeyId needs an AllowedPattern.')
-        compiled = re.compile(pattern)
-        self.assertIsNotNone(
-            compiled.fullmatch(str(spec['Default'])),
-            'the pattern rejects its own Default.')
-        for hostile in ['*', '?', '.*', '../x', 'alias/aws/lambda',
-                        'arn:aws:kms:us-east-1:111122223333:key/'
-                        'a2d3368a-c5ac-452d-9d37-a67938a7a3c4']:
-            self.assertIsNone(
-                compiled.fullmatch(hostile),
-                f'LambdaEnvironmentKeyId accepts {hostile!r}, which would let '
-                f'the exemption point somewhere other than this account\'s '
-                f'aws/lambda key.')
+        # Bounding by key is not enough: aws/lambda is a single key shared by
+        # every function in the account, so a key-scoped exemption still
+        # permits decrypting other projects' environment variables. Lambda
+        # passes an encryption context naming the function, and the context is
+        # cryptographically bound to the ciphertext, so this is what limits the
+        # exemption to this project.
+        patterns = _as_list(
+            (condition.get('StringNotLike') or {})
+            .get('kms:EncryptionContext:aws:lambda:FunctionArn'))
+        self.assertTrue(
+            patterns,
+            'the exemption must be bounded by '
+            'kms:EncryptionContext:aws:lambda:FunctionArn. Bounding it by key '
+            "alone permits reading any other function's environment variables, "
+            'because aws/lambda is shared account-wide.')
+        for pattern in patterns:
+            built = _tagged(pattern, 'Sub')
+            self.assertIsNotNone(
+                built, 'the function ARN pattern must be built with !Sub from '
+                       'the stack, not written literally.')
+            for required in ('${AWS::Region}', '${AWS::AccountId}'):
+                self.assertIn(required, built,
+                              f'the pattern must derive {required} from the stack.')
+            self.assertIn(
+                'function:la-marzocco-dashboard-', built,
+                'the pattern must name this project\'s functions; a broader one '
+                'would re-admit other projects\' environment variables.')
+            self.assertNotIn(
+                'function:*', built,
+                'a bare function wildcard defeats the whole condition.')
 
 
 if __name__ == '__main__':
