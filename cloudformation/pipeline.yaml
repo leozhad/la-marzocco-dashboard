@@ -677,7 +677,18 @@ Resources:
             Resource:
               - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis'
               - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis/*'
-              - !Sub 'arn:aws:apigateway:${AWS::Region}::/tags/*'
+            # '/tags/*' used to be listed here and is now gone. It covered every
+            # API Gateway resource in the region, and it was not even the ARN
+            # being evaluated: the failing deploy named
+            # 'arn:aws:apigateway:us-west-2::/apis/<id>/stages', which the
+            # '/apis/*' entry above already covers. That is the API Gateway v2
+            # tagging model; the '/tags/' path belongs to v1.
+            #
+            # What remains region-wide is '/apis/*' itself, and it cannot be
+            # narrowed: API ids are generated at create time, so there is no id
+            # to pin in a policy written beforehand. Same shape as the
+            # CloudFront creates. The containment is that this role is reachable
+            # only through the pipeline, and the pipeline deploys one stack.
 
           - Sid: Alarms
             Effect: Allow
