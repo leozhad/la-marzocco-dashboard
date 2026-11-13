@@ -55,6 +55,30 @@ Parameters:
       name one of this project's functions. Resolve it with:
       aws kms describe-key --key-id alias/aws/lambda --query KeyMetadata.KeyId
 
+  LogApiId:
+    Type: String
+    Default: none
+    AllowedPattern: '^(none|[a-z0-9]{10})$'
+    ConstraintDescription: >-
+      Must be a bare 10 character API Gateway id, or the literal 'none'. No
+      wildcards: this value is interpolated into the device boundary's
+      execute-api ARN, so a '*' would raise the ceiling to the same route on
+      every API in the account.
+    Description: >-
+      Id of the REST API that serves /api/device, which lives in the
+      application stack rather than this one. The device boundary pins
+      execute-api:Invoke to this API, so the ceiling covers one route on one
+      API instead of that route on any API in the account.
+
+      It is a parameter because the two stacks cannot reference each other: the
+      boundary has to exist before the application stack may create a role, so
+      the boundary cannot be built from a resource the application stack has
+      not created yet. The default 'none' cannot match a real API id, so an
+      un-supplied value denies the device rather than widening the ceiling -
+      wrong in the safe direction. Resolve the real value with:
+      aws cloudformation describe-stack-resource --stack-name la-marzocco-dashboard
+      --logical-resource-id EspressoLogApi --query StackResourceDetail.PhysicalResourceId
+
   DomainName:
     Type: String
     Description: Domain name for the dashboard
@@ -420,6 +444,77 @@ Resources:
               - sts:AssumeRole
             Resource: '*'
 
+  # Ceiling for principals that are NOT Lambda functions - today just the
+  # grinder bridge, which authenticates with an X.509 certificate through IAM
+  # Roles Anywhere and therefore has no lambda:SourceFunctionArn on its
+  # requests. AppRoleBoundary denies everything without that key, by design, so
+  # a device role under it would be inert rather than merely over-restricted.
+  #
+  # The ceiling is deliberately one action on one route. A device that can only
+  # POST its own readings to one endpoint cannot read the site's data, cannot
+  # reach the espresso log table, and cannot read a secret, even if its
+  # certificate and key are taken off the device.
+  DeviceRoleBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-device-role-boundary'
+      Description: Maximum permissions any non-Lambda device role can hold
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # The device's whole job: hand its readings to the write API. The API
+          # and the route are both named rather than wildcarded, so this extends
+          # neither to the owner's route on the same API nor to the same route
+          # on another API in the account. The stage stays wildcarded because
+          # the application stack names it and this stack does not know it.
+          - Sid: InvokeDeviceRoute
+            Effect: Allow
+            Action: execute-api:Invoke
+            Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LogApiId}/*/POST/api/device'
+          # The one Allow above names this API; this Deny is what makes that
+          # stick if the Allow is ever loosened.
+          #
+          # The route it points at does not exist yet - the deployed API defines
+          # only GET and POST /api/log - so the device cannot call anything
+          # today, which is correct for a change that adds permissions ahead of
+          # the resources that use them. The hazard is the obvious reaction when
+          # the device first fails: widen the Allow to a wildcard and move on.
+          # NotResource here means that even a wildcarded Allow reaches no API
+          # but this one, so the worst case of that reaction is losing the route
+          # restriction rather than reaching every API in the account.
+          - Sid: NeverAnotherApi
+            Effect: Deny
+            Action: execute-api:*
+            NotResource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LogApiId}/*'
+          # Nothing else, stated rather than implied. A boundary is already a
+          # ceiling, so these denies add no restriction today - they exist so
+          # that widening the Allow above cannot quietly reach further, which is
+          # how the log write path was briefly exposed on the Lambda boundary.
+          - Sid: NeverDataStores
+            Effect: Deny
+            Action:
+              - dynamodb:*
+              - s3:*
+              - secretsmanager:*
+              - kms:*
+              - ses:*
+              - ssm:*
+              - bedrock:*
+              - cloudfront:*
+              - route53:*
+              - acm:*
+              - logs:*
+            Resource: '*'
+          - Sid: NeverIam
+            Effect: Deny
+            Action:
+              - iam:*
+              - organizations:*
+              - account:*
+              - sts:AssumeRole
+              - rolesanywhere:*
+            Resource: '*'
+
   CloudFormationServiceRole:
     Type: AWS::IAM::Role
     Properties:
@@ -439,6 +534,7 @@ Resources:
         - !Ref DeployStoragePolicy
         - !Ref DeployDeliveryPolicy
         - !Ref DeployIamPolicy
+        - !Ref DeployDeviceIdentityPolicy
 
   # Everything the application stack's resource types need, scoped by name.
   # Every physical name in main.yaml begins with the project name, which is what
@@ -672,6 +768,12 @@ Resources:
               # failed on exactly this. The resource schema lists both, and I
               # dropped them on the incorrect reasoning that API Gateway's IAM
               # model is HTTP verbs alone.
+              #
+              # cfn-lint reports W3037 on these two, offering a valid-action list
+              # made up entirely of API Gateway *portal* operations. That list is
+              # incomplete, not a finding: granting these is what made the
+              # previously failing deploy succeed, and the authorisation error it
+              # was failing with named apigateway:TagResource by that exact name.
               - apigateway:TagResource
               - apigateway:UntagResource
             # Two forms, on purpose, because the evidence disagrees about
@@ -779,6 +881,128 @@ Resources:
               - route53:ListHostedZones
             Resource: '*'
 
+  # Roles Anywhere management, kept separate from the delivery policy, which was
+  # already at 89% of IAM's 6144-character limit for a single policy. Splitting
+  # on arrival is cheaper than discovering the limit on a deploy.
+  DeployDeviceIdentityPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-deploy-device-identity'
+      Description: Roles Anywhere management for the la-marzocco-dashboard device role
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Roles Anywhere, so the device can exchange a certificate for
+          # short-lived credentials instead of holding a static token.
+          #
+          # Split in two because the service authorization reference splits the
+          # actions in two. CreateTrustAnchor and CreateProfile define no
+          # resource type at all, so Resource has to be '*' for them - there is
+          # nothing to name before the id is generated. What they DO support is
+          # aws:RequestTag, so the create is gated on the resource being tagged
+          # as ours on the way in. Every other action here does take a typed
+          # resource and aws:ResourceTag, so those are pinned to the two
+          # resource types and gated on the tag the create had to set.
+          #
+          # The effect is that this role can only ever create tagged resources,
+          # and can only ever modify resources carrying that tag - so it cannot
+          # repoint, disable or delete a trust anchor belonging to anything else
+          # in the account, which an unconditional Resource '*' would have let
+          # it do. Creating a NEW trust anchor against an attacker's CA is still
+          # possible (the service offers no way to constrain that), but it grants
+          # nothing on its own: a profile can only hand out a role, PassStackRoles
+          # below passes only role/la-marzocco-dashboard-*, and every one of those
+          # is capped by one of the two permissions boundaries in this template.
+          - Sid: DeviceIdentityCreate
+            Effect: Allow
+            Action:
+              - rolesanywhere:CreateTrustAnchor
+              - rolesanywhere:CreateProfile
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:RequestTag/ManagedBy: la-marzocco-dashboard
+          - Sid: DeviceIdentityManageOwnResources
+            Effect: Allow
+            Action:
+              - rolesanywhere:GetTrustAnchor
+              - rolesanywhere:UpdateTrustAnchor
+              - rolesanywhere:DeleteTrustAnchor
+              - rolesanywhere:EnableTrustAnchor
+              - rolesanywhere:DisableTrustAnchor
+              - rolesanywhere:PutNotificationSettings
+              - rolesanywhere:ResetNotificationSettings
+              - rolesanywhere:GetProfile
+              - rolesanywhere:UpdateProfile
+              - rolesanywhere:DeleteProfile
+              - rolesanywhere:EnableProfile
+              - rolesanywhere:DisableProfile
+              - rolesanywhere:PutAttributeMapping
+              - rolesanywhere:DeleteAttributeMapping
+              - rolesanywhere:UntagResource
+            Resource:
+              - !Sub 'arn:aws:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/*'
+              - !Sub 'arn:aws:rolesanywhere:${AWS::Region}:${AWS::AccountId}:profile/*'
+            Condition:
+              StringEquals:
+                aws:ResourceTag/ManagedBy: la-marzocco-dashboard
+          # Tagging needs BOTH conditions, and the resource-side one is the
+          # load-bearing half.
+          #
+          # Gating this on aws:RequestTag alone - the tag being written - was an
+          # escalation path, not a restriction: the tag it may write is the same
+          # tag the statement above trusts, so the role could tag a trust anchor
+          # belonging to another workload and then update, disable or delete it
+          # under its own ResourceTag gate. The gate was self-satisfiable, which
+          # is worse than the unscoped Resource '*' it replaced, because it read
+          # as a control.
+          #
+          # Requiring aws:ResourceTag as well means a resource must already be
+          # ours before its tags can be touched, so ownership can never be
+          # acquired, only confirmed. That still permits the only case this
+          # grant exists for - re-tagging a resource we created - because the
+          # create above cannot succeed at all unless it passes the tag in the
+          # create call, so by the time anything could call TagResource the tag
+          # is already on the resource. If CloudFormation ever stopped tagging
+          # on create, the create would be denied first: a loud failure, not a
+          # silent hole.
+          - Sid: DeviceIdentityTag
+            Effect: Allow
+            Action: rolesanywhere:TagResource
+            Resource:
+              - !Sub 'arn:aws:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/*'
+              - !Sub 'arn:aws:rolesanywhere:${AWS::Region}:${AWS::AccountId}:profile/*'
+            Condition:
+              StringEquals:
+                aws:RequestTag/ManagedBy: la-marzocco-dashboard
+                aws:ResourceTag/ManagedBy: la-marzocco-dashboard
+          # ListTagsForResource defines neither a resource type nor any
+          # condition key in the service authorization reference, so it can only
+          # be written unconditionally. It is read-only.
+          - Sid: DeviceIdentityListTags
+            Effect: Allow
+            Action: rolesanywhere:ListTagsForResource
+            Resource: '*'
+          # The Profile handler reads the role and any session policy it
+          # references before accepting them. Pinned to this project's roles and
+          # to the boundary policies, rather than every role in the account.
+          - Sid: DeviceIdentityReads
+            Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:GetPolicy
+            Resource:
+              - !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
+              - !Sub 'arn:aws:iam::${AWS::AccountId}:policy/${AWS::StackName}-*'
+          # Roles Anywhere needs its service-linked role on first use.
+          - Sid: DeviceIdentityServiceLinkedRole
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: '*'
+            Condition:
+              StringEquals:
+                iam:AWSServiceName: rolesanywhere.amazonaws.com
+
   # IAM is separated because it is the part that could grant privilege rather
   # than merely use it. Both the roles it can touch and the managed policy it
   # can attach are pinned, and every new role must carry the boundary.
@@ -797,8 +1021,14 @@ Resources:
             Action: iam:CreateRole
             Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
             Condition:
+              # Either boundary, never neither. StringEquals against a list is an
+              # OR, so this still refuses a role created with no boundary or with
+              # some other policy as its boundary - which is the property that
+              # makes the boundary meaningful at all.
               StringEquals:
-                iam:PermissionsBoundary: !Ref AppRoleBoundary
+                iam:PermissionsBoundary:
+                  - !Ref AppRoleBoundary
+                  - !Ref DeviceRoleBoundary
           - Sid: ManageStackRoles
             Effect: Allow
             Action:
@@ -823,7 +1053,9 @@ Resources:
             Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
             Condition:
               StringEquals:
-                iam:PermissionsBoundary: !Ref AppRoleBoundary
+                iam:PermissionsBoundary:
+                  - !Ref AppRoleBoundary
+                  - !Ref DeviceRoleBoundary
           # The one managed policy main.yaml attaches. Pinning it by ARN is what
           # stops a template change attaching AdministratorAccess instead.
           - Sid: AttachLambdaLogging
@@ -872,6 +1104,23 @@ Resources:
                   - lambda.amazonaws.com
                   - events.amazonaws.com
                   - apigateway.amazonaws.com
+          # Roles Anywhere is passed exactly one role, named in full, rather
+          # than sharing the prefix above.
+          #
+          # The prefix is right for the other three services, where a role is
+          # passed to a compute resource this template also defines. It is wrong
+          # here, because a Roles Anywhere profile turns the role it is given
+          # into something an outside certificate holder can assume. Any future
+          # la-marzocco-dashboard-* role - including one added for an unrelated
+          # purpose, with permissions nobody intended to expose outside the
+          # account - would otherwise be eligible the day it appeared.
+          - Sid: PassDeviceRoleToRolesAnywhere
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-device'
+            Condition:
+              StringEquals:
+                iam:PassedToService: rolesanywhere.amazonaws.com
 
   # CodePipeline Service Role
   CodePipelineServiceRole:
