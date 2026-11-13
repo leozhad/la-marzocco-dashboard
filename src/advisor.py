@@ -413,7 +413,7 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
         ),
         detail=(
             f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a target "
-            f"of {target_flow:.2f} g/s ({target_time_s:.0f} s). On {n_used} shots with "
+            f"of {target_flow:.2f} g/s ({_window_text(low, high)}). On {n_used} shots with "
             f"a recorded setting, this grinder moves about {slope:.2f} g/s per mm, so "
             f"{delta:+.3f} mm should close the gap."
         ),
