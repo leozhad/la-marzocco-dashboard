@@ -153,16 +153,35 @@ INTENTIONALLY_DENIED = {
     "s3:PutLifecycleConfiguration", "s3:PutMetricsConfiguration",
     "s3:PutReplicationConfiguration", "s3:PutAccelerateConfiguration",
     "s3:PutBucketAcl",
-    # Multi-region secret replication, and a password generator the stack does
-    # not call - CloudFormation generates the secret strings itself.
-    "secretsmanager:GetRandomPassword",
+    # CloudFront features this stack does not use: connection groups, staging
+    # distributions for continuous deployment, and CreateDistributionWithTags,
+    # which the service has retired and cfn-lint now rejects as an action name.
+    "cloudfront:CreateConnectionGroup", "cloudfront:GetConnectionGroup",
+    "cloudfront:CreateDistributionWithTags",
+    "cloudfront:UpdateDistributionWithStagingConfig",
+    "cloudfront:GetVpcOrigin",
+    # Multi-region secret replication, which this stack does not use.
     "secretsmanager:RemoveRegionsFromReplication",
     "secretsmanager:ReplicateSecretToRegions",
-    # The deploy role creates the topic and subscription; it never reads a
-    # secret's value or unsubscribes anyone.
-    "secretsmanager:GetSecretValue",
+    # The deploy role creates the topic and subscription; it never unsubscribes
+    # anyone or manages data protection policies.
     "sns:Unsubscribe", "sns:PutDataProtectionPolicy",
     "sns:GetDataProtectionPolicy",
+}
+
+# Granted, but only on particular resources, so a simulation against some other
+# ARN of the same service reports a denial that is neither a gap nor a blanket
+# denial. Keeping these separate matters: listing them as "intentionally denied"
+# told a reader the deploy role cannot read secret values, which is false and is
+# exactly the kind of over-grant someone would use this script to find.
+NARROWLY_GRANTED = {
+    # Readable: the La Marzocco credentials and the GitHub token, named
+    # explicitly by the ReadSharedSecrets statement. Not readable: the site's
+    # own tokens, including the bridge token and the origin-verify value.
+    "secretsmanager:GetSecretValue",
+    # Granted on secret:la-marzocco-dashboard-* so CloudFormation can generate
+    # the site's token values.
+    "secretsmanager:GetRandomPassword",
 }
 
 # Allowed only with a condition met, so a context-free simulation reports a
@@ -179,7 +198,7 @@ def main():
     for t in types_in_template(template):
         wanted |= required_permissions(t)
 
-    checked, unexpected, expected = 0, [], 0
+    checked, unexpected, expected, narrow = 0, [], 0, []
     for perm in sorted(wanted):
         service = perm.split(":")[0].lower()
         if service in IRRELEVANT:
@@ -198,11 +217,19 @@ def main():
         if perm in INTENTIONALLY_DENIED or perm in CONDITIONAL:
             expected += 1
             continue
+        if perm in NARROWLY_GRANTED:
+            narrow.append(perm)
+            continue
         unexpected.append((perm, res))
 
     print(f"checked {checked} schema-required permissions against the live role")
     print(f"  {expected} denied as intended (least privilege, or allowed only "
           f"with a condition)")
+    if narrow:
+        print("  granted, but only on specific resources - NOT denied outright, "
+              "so do not read these as least privilege:")
+        for perm in narrow:
+            print(f"    {perm}")
     if unexpected:
         print("\nUNEXPECTED denials - each is a deploy that will fail:")
         for perm, decision in unexpected:

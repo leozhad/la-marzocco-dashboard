@@ -674,19 +674,34 @@ Resources:
               # model is HTTP verbs alone.
               - apigateway:TagResource
               - apigateway:UntagResource
+            # Two forms, on purpose, because the evidence disagrees about
+            # which one API Gateway evaluates for a tagging call.
+            #
+            # The authorisation failure that caused this fix named
+            # 'arn:aws:apigateway:us-west-2::/apis/<id>/stages' as the resource,
+            # which points at the control-plane path. Review of that change says
+            # tagging authorises against the Tag resource type,
+            # '/tags/${URLEncodedResourceARN}'. The docs pages for this service
+            # render client-side and come back as redirect stubs, so neither
+            # claim could be settled from the reference.
+            #
+            # Guessing wrong here costs another failed deploy and rollback, and
+            # I have already guessed wrong once by removing these actions
+            # altogether. So both forms are listed, each scoped to this
+            # project's APIs rather than the region-wide '/tags/*' that was here
+            # before. Whichever one is evaluated, it matches; neither widens
+            # beyond /apis.
             Resource:
               - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis'
               - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis/*'
-            # '/tags/*' used to be listed here and is now gone. It covered every
-            # API Gateway resource in the region, and it was not even the ARN
-            # being evaluated: the failing deploy named
-            # 'arn:aws:apigateway:us-west-2::/apis/<id>/stages', which the
-            # '/apis/*' entry above already covers. That is the API Gateway v2
-            # tagging model; the '/tags/' path belongs to v1.
+              # The Tag resource type: a URL-encoded resource ARN appended to
+              # '/tags/'. Scoped to encoded ARNs under '/apis/', so it cannot
+              # reach usage plans, client certificates or any other resource.
+              - !Sub 'arn:aws:apigateway:${AWS::Region}::/tags/arn%3Aaws%3Aapigateway%3A${AWS::Region}%3A%3A%2Fapis%2F*'
             #
-            # What remains region-wide is '/apis/*' itself, and it cannot be
+            # What stays region-wide is '/apis' itself, and it cannot be
             # narrowed: API ids are generated at create time, so there is no id
-            # to pin in a policy written beforehand. Same shape as the
+            # to pin in a policy written beforehand - the same shape as the
             # CloudFront creates. The containment is that this role is reachable
             # only through the pipeline, and the pipeline deploys one stack.
 
