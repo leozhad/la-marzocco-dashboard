@@ -15,16 +15,38 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Stack name
-STACK_NAME="la-marzocco-dashboard"
+# Stack name. readonly: this script deletes whatever this names, so it must not
+# be reachable from outside the script, and a later edit must not make it so.
+readonly STACK_NAME="la-marzocco-dashboard"
 
-# Check if .env file exists for region
+# Read only the one setting this script accepts, rather than sourcing .env.
+# source runs the file as shell code, which both executes anything in it and
+# lets it define or overwrite any variable here - including S3_BUCKET_NAME,
+# which feeds a recursive delete. Reading named keys removes the whole class.
+# Same helper as deploy.sh, kept identical on purpose.
+read_env_value() {
+    # Capture the whole value, then only strip a trailing comment, surrounding
+    # whitespace, and quotes that wrap the entire value. Deliberately not
+    # stopping at the first quote: that silently truncated
+    # 'evil.example"; rm -rf /' to the valid-looking 'evil.example', so the
+    # script would have acted on something other than what was written.
+    sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=(.*)$/\2/p" .env \
+        | tail -n 1 \
+        | sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' \
+        | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/'
+}
+
 if [ -f .env ]; then
-    source .env
-    AWS_REGION=${AWS_REGION:-us-west-2}
-else
-    AWS_REGION="us-west-2"
+    AWS_REGION="$(read_env_value AWS_REGION)"
 fi
+AWS_REGION="${AWS_REGION:-us-west-2}"
+
+# Validate before use: the region selects which account's stack is deleted.
+if ! printf '%s' "$AWS_REGION" | grep -qE '^[a-z]{2}(-[a-z]+)+-[0-9]$'; then
+    echo -e "${RED}Error: AWS_REGION is not a valid region name: $AWS_REGION${NC}"
+    exit 1
+fi
+readonly AWS_REGION
 
 echo -e "${BLUE}Configuration:${NC}"
 echo "  AWS Region: $AWS_REGION"
@@ -36,6 +58,14 @@ if ! aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$AW
     echo -e "${YELLOW}Stack '$STACK_NAME' does not exist or is already deleted.${NC}"
     exit 0
 fi
+
+# Start all three empty, so that the only way they can hold a value below is
+# for this script to have read it out of the stack's own outputs. They were
+# previously left unset when the stack reported no outputs, and S3_BUCKET_NAME
+# then reached the recursive delete holding whatever happened to be in scope.
+DASHBOARD_URL=""
+S3_BUCKET_NAME=""
+LAMBDA_FUNCTION_NAME=""
 
 # Get stack outputs before deletion
 echo -e "${BLUE}Current stack resources:${NC}"
