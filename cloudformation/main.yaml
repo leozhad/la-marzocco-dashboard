@@ -82,13 +82,19 @@ Parameters:
 
   GrinderFeatureEnabled:
     Type: String
-    Default: 'false'
+    Default: 'true'
     AllowedValues: ['true', 'false']
     Description: >-
       Feature flag for the grinder integration. While 'false', shot history is still
       persisted but nothing grinder-related appears on the site. The deploy pipeline
       does not override this parameter, so the committed Default is what every deploy
       applies: flip it by changing the Default here and merging to main.
+
+      Turned on once the bridge was built and verified: a Raspberry Pi on the house
+      network and on the grinder's own access point, polling every two minutes, which
+      is also what stops the grinder's radio sleeping. Setting this to 'false' again
+      removes the write API, its CloudFront route and the origin secret, and the site
+      goes back to showing nothing grinder-related.
 
   LaMarzoccoSecretName:
     Type: String
