@@ -141,11 +141,29 @@ def load(store, shot_store, now: float) -> dict:
 def build_section(state: dict, now: float) -> dict:
     """Assemble the public `grinder` section from stored state. Pure; easy to test."""
     bags = state.get("bags") or []
+    # These two numbers decide every piece of advice below, so the payload says
+    # which of them the owner actually chose.
+    #
+    # They were indistinguishable before, and that hid a real problem: nobody
+    # had ever saved a target, so the advice was measured against a 28 s default
+    # written here. Shots were running about 37 s, so the page confidently said
+    # "go coarser" - correct arithmetic against a number the owner had never
+    # seen, let alone agreed to. A default is a fine starting point; a default
+    # that cannot be told apart from a decision is not.
+    #
+    # Deliberately NOT derived from the shot history, tempting as that is. A
+    # target taken from recent measured flow equals the observed flow by
+    # construction, so the implied change collapses to zero and the advisor goes
+    # quiet for good - it would always report on_target however the grind was
+    # set. The target has to be a thing being aimed at, not a mirror of where the
+    # grind already is.
     targets = {"ratio": 2.0, "time_s": 28.0}
+    chosen = {"ratio": False, "time_s": False}
     stored = state.get("targets") or {}
     for key in ("ratio", "time_s"):
         if stored.get(key):
             targets[key] = float(stored[key])
+            chosen[key] = True
 
     grinds = sorted(state.get("grinds") or [], key=lambda g: g["observed_utc"])
     # Stamp the bag that was in the grinder at the time, so the page need not
@@ -186,6 +204,9 @@ def build_section(state: dict, now: float) -> dict:
         "recent_grinds": list(reversed(grinds))[:RECENT_GRINDS_SHOWN],
         "bags": bags,
         "targets": targets,
+        # Which targets are the owner's choice and which are this module's
+        # fallback. The page says so rather than presenting both as settled.
+        "targets_chosen": chosen,
         "advice": advice.as_dict(),
     }
     return {k: v for k, v in section.items() if v is not None}

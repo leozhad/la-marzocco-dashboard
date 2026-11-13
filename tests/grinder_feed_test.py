@@ -19,7 +19,7 @@ NOW = dt.datetime(2026, 11, 20, 12, tzinfo=dt.UTC).timestamp()
 
 
 class FakeStore:
-    """Dict-backed stand-in for grinder_feed.Store, holding Decimals like DynamoDB."""
+    """Dict-backed stand-in for feed.Store, holding Decimals like DynamoDB."""
 
     def __init__(self, items=None):
         self.items = {k: feed.to_dynamo(v) for k, v in (items or {}).items()}
@@ -217,3 +217,46 @@ class ConversionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TargetProvenanceTest(unittest.TestCase):
+    """Whether a target is the owner's choice or this module's fallback.
+
+    Nothing distinguished the two, and no target had ever been saved, so advice
+    was given against a 28 s default that had never been seen. The arithmetic
+    was right and the premise was never examined; the payload now carries the
+    distinction so the page can say so.
+    """
+
+    def _section(self, stored):
+        state = {"bags": [], "targets": stored, "status": {}, "grinds": [], "shots": []}
+        return feed.build_section(state, now=1_700_000_000.0)
+
+    def test_nothing_saved_is_reported_as_chosen_by_nobody(self):
+        section = self._section({})
+        self.assertEqual(section["targets"], {"ratio": 2.0, "time_s": 28.0})
+        self.assertEqual(section["targets_chosen"], {"ratio": False, "time_s": False})
+
+    def test_a_saved_target_is_reported_as_chosen(self):
+        section = self._section({"ratio": 2.2, "time_s": 36})
+        self.assertEqual(section["targets"], {"ratio": 2.2, "time_s": 36.0})
+        self.assertEqual(section["targets_chosen"], {"ratio": True, "time_s": True})
+
+    def test_each_target_is_tracked_independently(self):
+        section = self._section({"time_s": 36})
+        self.assertEqual(section["targets"], {"ratio": 2.0, "time_s": 36.0})
+        self.assertEqual(section["targets_chosen"], {"ratio": False, "time_s": True})
+
+    def test_the_target_is_never_derived_from_the_shot_history(self):
+        """A target taken from recent flow equals observed flow, so the advisor
+        would report on_target forever. The fallback must stay a constant."""
+        grinds = [{"observed_utc": 1_699_999_000 + i * 60, "source": "shotlog",
+                   "shots_total": i, "target_g": 18.0, "measured_g": 18.0,
+                   "disc_mm": 0.058} for i in range(6)]
+        shots = [{"time": (1_699_999_030 + i * 60) * 1000, "extraction_seconds": 37.0,
+                  "dose_value": 36.0} for i in range(6)]
+        state = {"bags": [], "targets": {}, "status": {}, "grinds": grinds, "shots": shots}
+        section = feed.build_section(state, now=1_700_000_000.0)
+        self.assertEqual(section["targets"]["time_s"], 28.0,
+                         "the fallback must not follow the 37 s shots")
+        self.assertFalse(section["targets_chosen"]["time_s"])
