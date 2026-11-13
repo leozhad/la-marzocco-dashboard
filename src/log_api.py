@@ -86,6 +86,13 @@ OWNER = "owner"
 BRIDGE = "bridge"
 SCOPES = {OWNER: {"bags", "targets"}, BRIDGE: {"grinds", "status"}}
 
+# The route API Gateway resolves a signed device request to. Must match the
+# RouteKey of EspressoDevicePostRoute in cloudformation/main.yaml exactly: that
+# route carries AuthorizationType AWS_IAM, and this string is how the handler
+# recognises that the signature was already checked. A mismatch fails closed -
+# the request falls through to the token path and is rejected as unauthorised.
+DEVICE_ROUTE = "POST /api/device"
+
 _dynamo = boto3.resource("dynamodb")
 _table = _dynamo.Table(TABLE_NAME)
 _secrets = boto3.client("secretsmanager")
@@ -388,23 +395,57 @@ def read_owner_state() -> dict:
 
 # --- entry point --------------------------------------------------------------------
 
+def on_device_route(event) -> bool:
+    """True when API Gateway matched the IAM-authorised device route.
+
+    requestContext.routeKey is written by API Gateway after it matches a route,
+    not by the caller, and that route is declared AuthorizationType: AWS_IAM. So
+    arriving here at all is proof that API Gateway verified a SigV4 signature
+    from a principal allowed execute-api:Invoke on this exact path, before any
+    of this code ran. Nothing in the request body or headers can produce this.
+
+    Checked on the route rather than on the path: rawPath is whatever the caller
+    asked for, while routeKey is what the API resolved it to.
+    """
+    route = event.get("requestContext", {}).get("routeKey") or ""
+    return route == DEVICE_ROUTE
+
+
 def handler(event, _context=None):
     method = (event.get("requestContext", {}).get("http", {}).get("method")
               or event.get("httpMethod") or "").upper()
 
-    if not via_cloudfront(event):
-        # Same opaque answer as a bad token: a direct caller learns nothing.
-        # Logged because a run of these means someone found the execute-api URL.
-        logger.warning("rejected %s: not via the distribution", method or "?")
-        return _reply(403, {"error": "forbidden"})
+    if on_device_route(event):
+        # No token and no distribution check on this path, and both omissions
+        # are deliberate.
+        #
+        # The device cannot come through CloudFront: SigV4 signs the Host header
+        # and CloudFront rewrites it to the origin domain, so every signature
+        # would arrive broken. It calls execute-api directly instead. The origin
+        # secret that keeps the owner's route behind the distribution therefore
+        # cannot apply here - and nothing is weakened by that, because AWS_IAM
+        # is a strictly stronger check than a shared secret in a header: the
+        # signature is per request, derived from credentials that expire in
+        # fifteen minutes, and cannot be replayed against the owner's route.
+        #
+        # The scope check below still applies unchanged, so a device that is
+        # fully authenticated still cannot write bags or targets.
+        caller = BRIDGE
+        logger.info("accepted %s on the device route", method or "?")
+    else:
+        if not via_cloudfront(event):
+            # Same opaque answer as a bad token: a direct caller learns nothing.
+            # Logged because a run of these means someone found the execute-api URL.
+            logger.warning("rejected %s: not via the distribution", method or "?")
+            return _reply(403, {"error": "forbidden"})
 
-    caller = who(event)
-    if caller is None:
-        # No detail to the caller: an unauthenticated one learns nothing about
-        # what exists. Recorded here, though, since repeated failures are the
-        # signature of someone guessing the token.
-        logger.warning("rejected %s: no valid token", method or "?")
-        return _reply(401, {"error": "unauthorised"})
+        caller = who(event)
+        if caller is None:
+            # No detail to the caller: an unauthenticated one learns nothing about
+            # what exists. Recorded here, though, since repeated failures are the
+            # signature of someone guessing the token.
+            logger.warning("rejected %s: no valid token", method or "?")
+            return _reply(401, {"error": "unauthorised"})
 
     if method == "GET":
         if caller != OWNER:

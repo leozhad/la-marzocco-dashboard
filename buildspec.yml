@@ -68,4 +68,9 @@ artifacts:
     - lambda-deployment-package.zip
     - log-api-package.zip
     - cloudformation/main.yaml
+    # The Deploy stage reads this as TemplateConfiguration, so it is a fourth
+    # consumer of BuildOutput and has to be listed here. Leaving it out does not
+    # fail the build: it fails CreateChangeSet afterwards, complaining about the
+    # artifact rather than about the missing file.
+    - cloudformation/device-params.json
   name: la-marzocco-dashboard-$(date +%Y-%m-%d-%H-%M-%S)
