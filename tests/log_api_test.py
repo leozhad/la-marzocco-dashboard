@@ -591,3 +591,92 @@ class RetiredBridgeTokenTest(unittest.TestCase):
         self.assertEqual(self.api.SCOPES[self.api.BRIDGE], {"grinds", "status"})
         self.assertNotIn("bags", self.api.SCOPES[self.api.BRIDGE])
         self.assertNotIn("targets", self.api.SCOPES[self.api.BRIDGE])
+
+
+class TargetWindowContractTest(unittest.TestCase):
+    """Targets accept a time window, and still accept what came before it.
+
+    The window is the shape dialling in has: anywhere between the bounds is
+    right. The single time_s stays accepted so a request written against the
+    old contract is not silently rejected, and the ratio stays accepted because
+    it is still the fallback for a yield when the scale has never been seen.
+    """
+
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def test_a_window_is_stored_with_its_midpoint(self):
+        out = self.api.clean_targets({"time_min_s": 30, "time_max_s": 36})
+        self.assertEqual(out["time_min_s"], 30.0)
+        self.assertEqual(out["time_max_s"], 36.0)
+        self.assertEqual(out["time_s"], 33.0,
+                         "time_s should track the middle of the window")
+
+    def test_the_old_single_time_still_works(self):
+        out = self.api.clean_targets({"ratio": 2.0, "time_s": 36})
+        self.assertEqual(out["time_s"], 36.0)
+        self.assertEqual((out["time_min_s"], out["time_max_s"]), (36.0, 36.0),
+                         "a point target is a window of zero width")
+
+    def test_an_explicit_window_wins_over_a_legacy_time(self):
+        out = self.api.clean_targets({"time_s": 28, "time_min_s": 30,
+                                      "time_max_s": 36})
+        self.assertEqual((out["time_min_s"], out["time_max_s"]), (30.0, 36.0))
+        self.assertEqual(out["time_s"], 33.0)
+
+    def test_the_bounds_must_be_set_together(self):
+        for half in ({"time_min_s": 30}, {"time_max_s": 36}):
+            with self.assertRaises(ValueError) as caught:
+                self.api.clean_targets(half)
+            self.assertIn("together", str(caught.exception))
+
+    def test_bounds_the_wrong_way_round_are_refused_not_swapped(self):
+        """A person can still be told; the advisor cannot, so it copes instead."""
+        with self.assertRaises(ValueError) as caught:
+            self.api.clean_targets({"time_min_s": 36, "time_max_s": 30})
+        self.assertIn("greater", str(caught.exception))
+
+    def test_a_ratio_alone_is_accepted(self):
+        out = self.api.clean_targets({"ratio": 2.5})
+        self.assertEqual(out, {"ratio": 2.5})
+
+    def test_an_empty_object_is_refused_rather_than_a_silent_no_op(self):
+        for empty in ({}, {"ratio": None}):
+            with self.assertRaises(ValueError):
+                self.api.clean_targets(empty)
+
+    def test_out_of_range_bounds_are_refused(self):
+        for bad in ({"time_min_s": 1, "time_max_s": 36},
+                    {"time_min_s": 30, "time_max_s": 500}):
+            with self.assertRaises(ValueError):
+                self.api.clean_targets(bad)
+
+    def test_unknown_fields_inside_targets_are_dropped_not_refused(self):
+        """This records the contract rather than endorsing it.
+
+        The module's stated policy is that unknown top-level fields are rejected
+        while unknown fields inside a record are dropped, and targets is a
+        record. The consequence is worth knowing: a typo in a hand-entered
+        target - time_mins_s for time_min_s - is accepted and ignored, so the
+        owner believes they set something they did not. That is a fair trade for
+        bulk device data, which is what the policy was written for, and a poorer
+        one for two numbers typed into a form. Changing it is a contract change
+        for every record type, so it is left alone and written down here.
+        """
+        out = self.api.clean_targets({"time_min_s": 30, "time_max_s": 36,
+                                      "time_perfect_s": 33})
+        self.assertEqual(out["time_min_s"], 30.0)
+        self.assertNotIn("time_perfect_s", out)
+
+    def test_a_window_round_trips_through_the_handler(self):
+        r = self.api.handler(request("POST", {"targets": {"time_min_s": 30,
+                                                          "time_max_s": 36}}))
+        self.assertEqual(r["statusCode"], 200, r.get("body"))
+        stored = json.loads(r["body"])["targets"]
+        self.assertEqual((stored["time_min_s"], stored["time_max_s"]), (30.0, 36.0))
+
+    def test_the_bridge_still_cannot_set_targets(self):
+        """Widening the contract must not widen who may use it."""
+        r = self.api.handler(device_request("POST", {"targets": {"time_min_s": 30,
+                                                                 "time_max_s": 36}}))
+        self.assertEqual(r["statusCode"], 403)

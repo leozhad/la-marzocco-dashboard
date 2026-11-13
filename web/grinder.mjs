@@ -15,10 +15,52 @@
 
 const TOKEN_KEY = 'espresso.grinder.token';
 const API = '/api/log';
-const DEFAULT_TARGETS = { ratio: 2.0, time_s: 28 };
+const DEFAULT_TARGETS = { ratio: 2.0, time_s: 33, time_min_s: 30, time_max_s: 36 };
 
 const num = (v, digits = 2) => (Number.isFinite(v) ? v.toFixed(digits) : '—');
 const mm = v => (Number.isFinite(v) ? `${v.toFixed(3)} mm` : '—');
+
+/* What the targets add up to, in one line.
+ *
+ * The ratio is derived here rather than read: the scale says how much comes out
+ * and the grinder says how much went in, so stating a stored ratio alongside
+ * them could contradict both. */
+export function aimText(targets, scale) {
+  const low = targets?.time_min_s;
+  const high = targets?.time_max_s;
+  const time = (Number.isFinite(low) && Number.isFinite(high) && high > low)
+    ? `${num(low, 0)}-${num(high, 0)} s`
+    : `${num(targets?.time_s, 0)} s`;
+  const grams = scale?.target_yield_g;
+  if (Number.isFinite(grams)) return `Aiming for ${num(grams, 1)} g in ${time}.`;
+  return `Aiming for 1:${num(targets?.ratio, 2)} in ${time}.`;
+}
+
+/* Where the yield target came from, said plainly.
+ *
+ * This exists because the scale sleeps. A number that silently switches between
+ * "what the scale says right now" and "what it said this morning" is the kind of
+ * thing that wastes an afternoon when the two differ, so the page distinguishes
+ * them - and says so when there is no scale reading at all and the ratio is
+ * carrying the target instead. */
+export function yieldSourceText(scale, targets) {
+  const grams = scale?.target_yield_g;
+  if (!Number.isFinite(grams)) {
+    return `No scale reading yet, so the target is the brew ratio 1:${num(targets?.ratio, 2)}.`;
+  }
+  const which = scale.active_dose === 'Dose2' ? 'Dose 2'
+    : scale.active_dose === 'Dose1' ? 'Dose 1' : 'the active dose';
+  const both = scale.doses || {};
+  const other = [];
+  if (Number.isFinite(both.Dose1)) other.push(`Dose 1 ${num(both.Dose1, 1)} g`);
+  if (Number.isFinite(both.Dose2)) other.push(`Dose 2 ${num(both.Dose2, 1)} g`);
+  const list = other.length ? ` (${other.join(', ')})` : '';
+  if (scale.live) {
+    return `${num(grams, 1)} g out, from the scale's ${which}${list}.`;
+  }
+  return `${num(grams, 1)} g out, from the scale's ${which}${list} — `
+       + `last read when the scale was awake, and still what it will stop at.`;
+}
 
 /* The note under the flow target, which says where the target came from.
  *
@@ -317,6 +359,9 @@ export function initGrinder(root, getData, { onChange = () => {} } = {}) {
     /* Which of the two targets the owner actually set. Absent on an older
      * payload, in which case claim nothing rather than guess. */
     state.chosen = server?.targets_chosen || {};
+    /* Where the yield target came from: the scale, a remembered
+     * reading, or nothing. Absent on an older payload. */
+    state.scale = server?.scale || null;
   };
 
   const render = (notify = false) => {
@@ -349,11 +394,14 @@ export function initGrinder(root, getData, { onChange = () => {} } = {}) {
     renderGrinds(root, grinder?.recent_grinds);
     renderBags(root, actions);
 
-    note('#targets-readonly', `Aiming for 1:${num(state.targets.ratio, 2)} in ${num(state.targets.time_s, 0)} s.`);
-    const ratio = root.querySelector('#target-ratio');
-    const time = root.querySelector('#target-time');
-    if (document.activeElement !== ratio) ratio.value = state.targets.ratio;
-    if (document.activeElement !== time) time.value = state.targets.time_s;
+    note('#targets-readonly', aimText(state.targets, state.scale));
+    note('#target-yield-note', yieldSourceText(state.scale, state.targets));
+    const low = root.querySelector('#target-time-min');
+    const high = root.querySelector('#target-time-max');
+    /* Never overwrite a field being typed in: the five-minute refresh would
+     * otherwise replace a half-entered number mid-keystroke. */
+    if (document.activeElement !== low) low.value = state.targets.time_min_s;
+    if (document.activeElement !== high) high.value = state.targets.time_max_s;
     if (notify) onChange();
   };
 
@@ -419,12 +467,19 @@ export function initGrinder(root, getData, { onChange = () => {} } = {}) {
 
   root.querySelector('#target-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const ratio = root.querySelector('#target-ratio').valueAsNumber;
-    const time_s = root.querySelector('#target-time').valueAsNumber;
-    if (!(ratio >= 0.5 && ratio <= 6) || !(time_s >= 5 && time_s <= 120)) {
-      note('#target-note', 'Ratio must be 0.5–6 and time 5–120 seconds.'); return;
+    const time_min_s = root.querySelector('#target-time-min').valueAsNumber;
+    const time_max_s = root.querySelector('#target-time-max').valueAsNumber;
+    if (!(time_min_s >= 5 && time_min_s <= 120) ||
+        !(time_max_s >= 5 && time_max_s <= 120)) {
+      note('#target-note', 'Both times must be between 5 and 120 seconds.'); return;
     }
-    const r = await api('POST', { targets: { ratio, time_s } });
+    /* Checked here as well as in the API, because the API refuses rather than
+     * swapping and this is where it can be said plainly. */
+    if (time_min_s > time_max_s) {
+      note('#target-note', 'The first time must not be later than the second.');
+      return;
+    }
+    const r = await api('POST', { targets: { time_min_s, time_max_s } });
     if (!r.ok) { note('#target-note', apiError(r)); if (r.status === 401) lock(); return; }
     adopt(r.data);
     note('#target-note', 'Saved. The suggestion updates at the next collection, within five minutes.');

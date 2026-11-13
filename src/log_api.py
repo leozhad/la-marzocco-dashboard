@@ -271,11 +271,56 @@ def clean_bag(raw: dict) -> dict:
 
 
 def clean_targets(raw: dict) -> dict:
+    """The dial-in targets: a time window, and a ratio that is now a fallback.
+
+    The window is the shape dialling in actually has - anywhere between the two
+    bounds is right - so time_min_s and time_max_s are what the owner sets.
+
+    Both the old single time_s and the ratio stay accepted, and for different
+    reasons. time_s is accepted so a request written against the previous
+    contract is not silently rejected, and is stored as a window of zero width,
+    which means exactly what it used to. The ratio is accepted because it is
+    still the fallback for working out a yield when the scale has never been
+    seen; when the scale is reporting, the yield comes from its dose setting and
+    the ratio is derived for display instead.
+
+    Every field is optional individually, but the object may not be empty: a
+    request that sets nothing is a mistake worth reporting rather than a
+    successful no-op.
+    """
     if not isinstance(raw, dict):
         raise ValueError("targets must be an object")
-    ratio = _number(raw, "ratio", 0.5, 6, optional=False)
-    time_s = _number(raw, "time_s", 5, 120, optional=False)
-    return {"ratio": round(ratio, 3), "time_s": round(time_s, 1)}
+
+    ratio = _number(raw, "ratio", 0.5, 6)
+    time_s = _number(raw, "time_s", 5, 120)
+    time_min_s = _number(raw, "time_min_s", 5, 120)
+    time_max_s = _number(raw, "time_max_s", 5, 120)
+
+    if time_s is not None and (time_min_s is None and time_max_s is None):
+        # The legacy single target: a window with no width.
+        time_min_s = time_max_s = time_s
+
+    if (time_min_s is None) != (time_max_s is None):
+        raise ValueError("time_min_s and time_max_s must be set together")
+
+    cleaned: dict = {}
+    if ratio is not None:
+        cleaned["ratio"] = round(ratio, 3)
+    if time_min_s is not None and time_max_s is not None:
+        if time_min_s > time_max_s:
+            # Refused rather than silently swapped. Unlike the advisor, which has
+            # to cope with whatever it is handed, this is the point where a person
+            # can still be told they got it the wrong way round.
+            raise ValueError("time_min_s must not be greater than time_max_s")
+        cleaned["time_min_s"] = round(time_min_s, 1)
+        cleaned["time_max_s"] = round(time_max_s, 1)
+        # Kept in step so anything still reading time_s sees the middle of the
+        # window rather than a stale number from before it was widened.
+        cleaned["time_s"] = round((time_min_s + time_max_s) / 2, 1)
+    if not cleaned:
+        raise ValueError(
+            "targets must set a ratio, a time_s, or time_min_s and time_max_s")
+    return cleaned
 
 
 def clean_grind(raw: dict) -> dict:
