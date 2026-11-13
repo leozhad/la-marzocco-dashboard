@@ -122,6 +122,19 @@ def _json_default(value):
     raise TypeError(f"not serialisable: {type(value)!r}")
 
 
+def _same(supplied: str, expected: str) -> bool:
+    """Constant-time equality for two caller-influenced strings.
+
+    Compares bytes, not str: hmac.compare_digest refuses str operands with
+    non-ASCII characters and raises TypeError, which would surface as a 500.
+    surrogateescape keeps any undecodable input comparable rather than throwing.
+    """
+    if not supplied or not expected:
+        return False
+    return hmac.compare_digest(supplied.encode("utf-8", "surrogateescape"),
+                               expected.encode("utf-8", "surrogateescape"))
+
+
 def via_cloudfront(event: dict) -> bool:
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     supplied = headers.get(ORIGIN_HEADER, "")
@@ -135,9 +148,7 @@ def via_cloudfront(event: dict) -> bool:
         # open just because Secrets Manager is unavailable.
         logger.warning("could not read the origin verify secret; refusing")
         return False
-    if not expected:
-        return False
-    return hmac.compare_digest(supplied, expected)
+    return _same(supplied, expected)
 
 
 def who(event: dict) -> str | None:
@@ -149,8 +160,10 @@ def who(event: dict) -> str | None:
     if not supplied:
         return None
     # Compare against both, always, so timing does not reveal which token matched.
-    owner = hmac.compare_digest(supplied, _secret(TOKEN_SECRET_NAME) or "\0")
-    bridge = hmac.compare_digest(supplied, _secret(BRIDGE_TOKEN_SECRET_NAME) or "\0")
+    # Both are evaluated every time, so the work does not depend on which
+    # token was supplied.
+    owner = _same(supplied, _secret(TOKEN_SECRET_NAME))
+    bridge = _same(supplied, _secret(BRIDGE_TOKEN_SECRET_NAME))
     if owner:
         return OWNER
     if bridge:
@@ -374,15 +387,21 @@ def handler(event, _context=None):
 
     if not via_cloudfront(event):
         # Same opaque answer as a bad token: a direct caller learns nothing.
+        # Logged because a run of these means someone found the execute-api URL.
+        logger.warning("rejected %s: not via the distribution", method or "?")
         return _reply(403, {"error": "forbidden"})
 
     caller = who(event)
     if caller is None:
-        # No detail: an unauthenticated caller learns nothing about what exists.
+        # No detail to the caller: an unauthenticated one learns nothing about
+        # what exists. Recorded here, though, since repeated failures are the
+        # signature of someone guessing the token.
+        logger.warning("rejected %s: no valid token", method or "?")
         return _reply(401, {"error": "unauthorised"})
 
     if method == "GET":
         if caller != OWNER:
+            logger.warning("denied GET to %s: owner scope required", caller)
             return _reply(403, {"error": "forbidden"})
         return _reply(200, read_owner_state())
 
@@ -404,6 +423,10 @@ def handler(event, _context=None):
         return _reply(400, {"error": f"unexpected field(s): {', '.join(sorted(unknown))}"})
     outside = set(payload) - SCOPES[caller]
     if outside:
+        # A caller reaching outside its scope is the interesting case: the
+        # bridge trying to write bags or targets means its token was taken.
+        logger.warning("denied %s by %s: outside scope: %s",
+                       method, caller, ",".join(sorted(outside)))
         return _reply(403, {"error": f"not permitted: {', '.join(sorted(outside))}"})
 
     try:
@@ -415,4 +438,9 @@ def handler(event, _context=None):
     for kind in ("bags", "targets", "grinds", "status"):
         if kind in cleaned:
             result.update(write(kind, cleaned[kind]))
+    # The attributable record of a mutation: who, and which collections. Counts
+    # rather than contents, so nothing sensitive lands in the log.
+    logger.info("accepted POST by %s: %s", caller,
+                ",".join(f"{k}={len(cleaned[k]) if isinstance(cleaned[k], list) else 1}"
+                         for k in sorted(cleaned)))
     return _reply(200, result)

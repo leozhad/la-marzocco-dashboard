@@ -447,6 +447,68 @@ class OriginTests(unittest.TestCase):
             "variable. Lambda decrypts those at init under the execution role, "
             "so the permissions boundary cannot protect anything kept there.")
 
+    def test_non_ascii_headers_are_refused_not_crashed(self):
+        # hmac.compare_digest raises TypeError for str operands containing
+        # non-ASCII characters, and both sides come from caller-supplied
+        # headers. One accented character turned the intentionally opaque 403
+        # into an unhandled 500: alarm noise, a cheap way to hammer the only
+        # writable endpoint, and an oracle revealing the comparison was reached.
+        api, table = load_module()
+        for bad in ("\u00e9", "\u00e9" * 64, "caf\u00e9", "\U0001f600",
+                    "\u0441\u0435\u043a\u0440\u0435\u0442"):
+            r = api.handler(request("GET", origin=bad))
+            self.assertEqual(r["statusCode"], 403, f"origin {bad!r} should be refused")
+            r = api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}},
+                                    token=bad))
+            self.assertIn(r["statusCode"], (401, 403), f"token {bad!r} should be refused")
+        self.assertEqual(table.items, {})
+
+    def test_a_correct_token_still_matches_after_the_byte_comparison(self):
+        # The hardening must not break the normal path.
+        api, table = load_module()
+        r = api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}}))
+        self.assertEqual(r["statusCode"], 200)
+        self.assertTrue(table.items)
+
+    def test_every_decision_path_is_logged(self):
+        # This is the only mutating endpoint on the site, and it used to record
+        # nothing: a rejected token, a brute-force attempt and a successful
+        # write were indistinguishable afterwards.
+        api, _ = load_module()
+        with self.assertLogs(api.logger, level="INFO") as caught:
+            api.handler(request("GET", origin="wrong"))
+        self.assertTrue(any("not via the distribution" in m for m in caught.output))
+
+        with self.assertLogs(api.logger, level="INFO") as caught:
+            api.handler(request("GET", token="wrong"))
+        self.assertTrue(any("no valid token" in m for m in caught.output))
+
+        with self.assertLogs(api.logger, level="INFO") as caught:
+            api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}}))
+        self.assertTrue(any("accepted POST by owner" in m for m in caught.output))
+
+        with self.assertLogs(api.logger, level="INFO") as caught:
+            api.handler(request("POST", {"bags": []}, token=BRIDGE_TOKEN))
+        self.assertTrue(any("outside scope" in m for m in caught.output))
+
+    def test_logs_never_contain_a_token_or_a_secret(self):
+        api, _ = load_module()
+        secrets = (TOKEN, BRIDGE_TOKEN, ORIGIN)
+        calls = [
+            lambda: api.handler(request("GET", origin="wrong")),
+            lambda: api.handler(request("GET", token="wrong")),
+            lambda: api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}})),
+            lambda: api.handler(request("POST", {"bags": []}, token=BRIDGE_TOKEN)),
+        ]
+        for call in calls:
+            with self.assertLogs(api.logger, level="INFO") as caught:
+                call()
+            for line in caught.output:
+                for secret in secrets:
+                    self.assertNotIn(secret, line,
+                                     "a log that leaks the credential it audits "
+                                     "is worse than no log")
+
     def test_refusal_is_as_opaque_as_a_bad_token(self):
         api, _ = load_module()
         body = json.loads(api.handler(request("GET", origin=None))["body"])
