@@ -474,7 +474,15 @@ class LaMarzoccoDashboard:
 </html>
         """
         
-        template = Template(html_template)
+        # autoescape, because every value below arrives from the La Marzocco
+        # cloud rather than from this repository: the machine name, model and
+        # serial number, the firmware string, the scale name, and image_url,
+        # which lands inside an src attribute. Template() defaults to
+        # autoescape=False, so a '"><script>' in any of them would have closed
+        # the surrounding tag and run on the dashboard's own origin - the same
+        # origin that holds the owner's edit token in localStorage. Nothing in
+        # this template is meant to emit markup, so no block needs |safe.
+        template = Template(html_template, autoescape=True)
         return template.render(machine_data=machine_data)
 
     async def upload_to_s3(self, content: str, key: str, content_type: str = 'text/html') -> bool:
