@@ -9,6 +9,16 @@ set -e
 # and the account it reaches: an assignment that could reach them from outside
 # would redirect the deploy, and a later edit cannot reintroduce one by accident.
 readonly STACK_NAME="la-marzocco-deployment-pipeline"
+
+# Generated files go outside the repository, and go away afterwards. Nothing
+# secret passes through here - the parameters are a repo name and a branch - but
+# a deploy that leaves generated files in the working tree is how the account id
+# ended up committed from the sibling script.
+WORK_DIR=$(mktemp -d)
+chmod 700 "$WORK_DIR"
+cleanup() { rm -rf "$WORK_DIR"; }
+trap cleanup EXIT
+readonly WORK_DIR
 readonly REGION="us-west-2"
 # Deliberately not readonly: honouring the caller's profile is the point.
 PROFILE="${AWS_PROFILE:-default}"
@@ -128,6 +138,57 @@ if [ -z "$TEMPLATE_BUCKET" ] || [ "$TEMPLATE_BUCKET" = "None" ]; then
 fi
 readonly TEMPLATE_BUCKET
 
+# LogApiId is resolved from the deployed application stack rather than committed.
+#
+# The device permissions boundary pins execute-api:Invoke to one API id, and that
+# API lives in the application stack, which this stack deploys - so the id cannot
+# be written into this template without one stack depending on the other's
+# output. Carrying it in pipeline-parameters.json would work but would put a
+# concrete resource identifier in the repository, which commit 94b9d09 had just
+# finished removing on the grounds that the repo may be open sourced. So it is
+# discovered here, the same way the template bucket is.
+#
+# The parameter defaults to 'none' in the template, which matches no real API id,
+# so a failure to resolve it denies the device rather than widening the boundary.
+# That is the right direction to fail, but it is still a broken device, so say so
+# rather than letting it pass quietly.
+# The '|| true' is load-bearing: set -e is on, and on a clean account the
+# application stack does not exist yet, so this lookup is expected to fail.
+# Without it the failure kills the deploy instead of falling back to 'none',
+# which is the opposite of the intended behaviour and only shows up on the one
+# run where it matters - the first one.
+LOG_API_ID="$(aws cloudformation describe-stack-resource \
+    --stack-name la-marzocco-dashboard \
+    --logical-resource-id EspressoLogApi \
+    --query 'StackResourceDetail.PhysicalResourceId' \
+    --output text --profile "$PROFILE" --region "$REGION" 2>/dev/null || true)"
+if [ -z "$LOG_API_ID" ] || [ "$LOG_API_ID" = "None" ]; then
+    echo -e "${YELLOW}Warning: could not resolve the log API id.${NC}"
+    echo "The device boundary will deny the bridge until this stack is deployed"
+    echo "again after the application stack exists. Nothing else is affected."
+    LOG_API_ID="none"
+else
+    echo "  Log API: $LOG_API_ID"
+fi
+readonly LOG_API_ID
+
+# The parameters file plus the resolved value, assembled outside the repository.
+# The committed file is left exactly as it is: it holds the four values that are
+# genuinely static, and a deploy does not rewrite tracked files.
+readonly PARAM_FILE="$WORK_DIR/pipeline-parameters.json"
+if ! python3 - "$LOG_API_ID" > "$PARAM_FILE" <<'EOPY'
+import json, sys
+params = json.load(open("cloudformation/pipeline-parameters.json"))
+params = [p for p in params if p.get("ParameterKey") != "LogApiId"]
+params.append({"ParameterKey": "LogApiId", "ParameterValue": sys.argv[1]})
+json.dump(params, sys.stdout, indent=2)
+EOPY
+then
+    echo -e "${RED}Error: could not assemble the pipeline parameters.${NC}"
+    exit 1
+fi
+chmod 600 "$PARAM_FILE"
+
 echo -e "${YELLOW}Step 1: Staging the template in S3...${NC}"
 echo "  $template_bytes bytes -> s3://$TEMPLATE_BUCKET/$TEMPLATE_KEY"
 if ! aws s3api put-object \
@@ -158,7 +219,7 @@ if [ "$stack_exists" = true ]; then
     aws cloudformation update-stack \
         --stack-name "$STACK_NAME" \
         --template-url "$template_url" \
-        --parameters file://cloudformation/pipeline-parameters.json \
+        --parameters file://"$PARAM_FILE" \
         --capabilities CAPABILITY_NAMED_IAM \
         --profile "$PROFILE" \
         --region "$REGION"
@@ -173,7 +234,7 @@ else
     aws cloudformation create-stack \
         --stack-name "$STACK_NAME" \
         --template-url "$template_url" \
-        --parameters file://cloudformation/pipeline-parameters.json \
+        --parameters file://"$PARAM_FILE" \
         --capabilities CAPABILITY_NAMED_IAM \
         --profile "$PROFILE" \
         --region "$REGION"
