@@ -88,7 +88,28 @@ echo -e "${YELLOW}Step 1: Preparing Lambda deployment package...${NC}"
 
 # Create temporary directory for Lambda package
 TEMP_DIR=$(mktemp -d)
+chmod 700 "$TEMP_DIR"
 echo "Using temporary directory: $TEMP_DIR"
+
+# The generated parameters file and the invoke response go in their own
+# directory outside the repository, and the trap removes both directories
+# however the script exits. Both files used to be written into the working tree
+# and deleted only on the success path, so under set -e any CloudFormation or
+# Lambda failure left them behind.
+#
+# Deliberately a second directory rather than a corner of TEMP_DIR: TEMP_DIR is
+# zipped whole into the Lambda deployment package, so anything placed there is
+# shipped to the function. The zip currently runs before the parameters file is
+# written, which is the only reason that was not already happening, and that is
+# too subtle a thing to leave as the safeguard.
+WORK_DIR=$(mktemp -d)
+chmod 700 "$WORK_DIR"
+PARAMS_FILE="$WORK_DIR/parameters.json"
+RESPONSE_FILE="$WORK_DIR/response.json"
+cleanup() {
+    rm -rf "$TEMP_DIR" "$WORK_DIR"
+}
+trap cleanup EXIT
 
 # Copy Lambda function
 cp src/lambda_function.py "$TEMP_DIR/"
@@ -146,7 +167,17 @@ case "$BOUNDARY_ARN" in
 esac
 echo "  Permissions boundary: $BOUNDARY_ARN"
 
-cat > cloudformation/parameters.json << EOF
+# Written to the temporary directory, not over the tracked
+# cloudformation/parameters.json as it used to be. Both ARNs below contain the
+# 12-digit account id - Ref on an AWS::SecretsManager::Secret returns the full
+# secret ARN, and the boundary is an IAM policy ARN - so every run of this
+# script committed the account id into a tracked file. That is the identifier
+# the sweep script was just rewritten to discover at run time rather than carry
+# as a literal, on the grounds that it appears nowhere else in the repository
+# and that the repository may be open sourced; writing it here put it straight
+# back. The tracked file keeps the three account-independent parameters it has
+# today and is no longer rewritten by a deploy.
+cat > "$PARAMS_FILE" << EOF
 [
   {
     "ParameterKey": "ProjectName",
@@ -170,8 +201,9 @@ cat > cloudformation/parameters.json << EOF
   }
 ]
 EOF
+chmod 600 "$PARAMS_FILE"
 
-echo -e "${GREEN}✅ Parameters file updated${NC}"
+echo -e "${GREEN}✅ Parameters file written to $PARAMS_FILE${NC}"
 
 echo -e "${YELLOW}Step 3: Deploying AWS infrastructure...${NC}"
 
@@ -190,7 +222,7 @@ fi
 aws cloudformation $OPERATION \
     --stack-name "$STACK_NAME" \
     --template-body file://cloudformation/main.yaml \
-    --parameters file://cloudformation/parameters.json \
+    --parameters file://"$PARAMS_FILE" \
     --capabilities CAPABILITY_NAMED_IAM \
     \
     --region "$AWS_REGION"
@@ -245,8 +277,6 @@ else
     echo -e "${RED}❌ Could not retrieve Lambda function name from stack outputs${NC}"
 fi
 
-# Clean up temporary directory
-rm -rf "$TEMP_DIR"
 
 echo -e "${YELLOW}Step 5: Getting stack outputs...${NC}"
 
@@ -281,13 +311,12 @@ aws lambda invoke \
     --region "$AWS_REGION" \
     --function-name "$LAMBDA_FUNCTION_NAME" \
     --payload '{}' \
-    response.json
+    "$RESPONSE_FILE"
 
 if [ $? -eq 0 ]; then
     echo -e "${GREEN}✅ Lambda function executed successfully${NC}"
     echo "Response:"
-    cat response.json | jq .
-    rm response.json
+    jq . < "$RESPONSE_FILE"
 else
     echo -e "${RED}❌ Lambda function execution failed${NC}"
     echo "Check CloudWatch logs for details:"

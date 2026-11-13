@@ -5,9 +5,12 @@
 
 set -e
 
-# Configuration
-STACK_NAME="la-marzocco-deployment-pipeline"
-REGION="us-west-2"
+# Configuration. readonly because these two name the stack this script updates
+# and the account it reaches: an assignment that could reach them from outside
+# would redirect the deploy, and a later edit cannot reintroduce one by accident.
+readonly STACK_NAME="la-marzocco-deployment-pipeline"
+readonly REGION="us-west-2"
+# Deliberately not readonly: honouring the caller's profile is the point.
 PROFILE="${AWS_PROFILE:-default}"
 
 # Colors for output
@@ -30,21 +33,22 @@ if [ ! -f "cloudformation/pipeline-parameters.json" ]; then
     exit 1
 fi
 
-# Load environment variables
-if [ -f ".env" ]; then
-    echo -e "${YELLOW}📋 Loading environment variables...${NC}"
-    export $(cat .env | grep -v '^#' | xargs)
+# .env is no longer read here at all. It used to be loaded with
+# 'export $(cat .env | grep -v '^#' | xargs)', which is unquoted command
+# substitution: the file's contents were word-split and glob-expanded by the
+# shell, so a line in .env could define STACK_NAME or REGION and silently
+# redirect this deploy to another stack or region, and a '*' in any value would
+# have expanded against the working directory.
+#
+# Nothing in .env is needed. The only value this script ever read from it was
+# DOMAIN_NAME, and only to print it - the domain CloudFormation actually
+# receives comes from the parameters file. Read it from there instead, so what
+# is displayed is what will be deployed.
+if command -v jq >/dev/null 2>&1; then
+    DOMAIN_NAME="$(jq -r '.[] | select(.ParameterKey=="DomainName") | .ParameterValue' \
+        cloudformation/pipeline-parameters.json)"
 else
-    echo -e "${RED}❌ Error: .env file not found. Please create it with your configuration.${NC}"
-    exit 1
-fi
-
-# Check if GitHub token is provided
-if [ -z "$GITHUB_TOKEN" ]; then
-    echo -e "${RED}❌ Error: GITHUB_TOKEN not found in .env file${NC}"
-    echo -e "${YELLOW}Please add your GitHub personal access token to .env:${NC}"
-    echo "GITHUB_TOKEN=your_github_token_here"
-    exit 1
+    DOMAIN_NAME="(jq not installed; see cloudformation/pipeline-parameters.json)"
 fi
 
 echo -e "${BLUE}Configuration:${NC}"
@@ -53,13 +57,19 @@ echo "  Stack Name: $STACK_NAME"
 echo "  Domain: $DOMAIN_NAME"
 echo "  GitHub Repo: leozhad/la-marzocco-dashboard"
 
-# Create temporary parameters file with actual values
-TEMP_PARAMS=$(mktemp)
-cat cloudformation/pipeline-parameters.json | \
-    sed "s/REPLACE_WITH_YOUR_GITHUB_TOKEN/$GITHUB_TOKEN/g" | \
-    sed "s/REPLACE_WITH_USERNAME/$LAMARZOCCO_USERNAME/g" | \
-    sed "s/REPLACE_WITH_PASSWORD/$LAMARZOCCO_PASSWORD/g" > "$TEMP_PARAMS"
-
+# No parameters file is generated. This script used to pipe
+# pipeline-parameters.json through three seds that substituted a GitHub PAT and
+# the La Marzocco username and password into it. Every one of those values sat
+# in the sed process's argv, where any local user could read it out of ps, and
+# any '/', '&' or newline in a token would have corrupted the substitution into
+# a parameters file that deployed something other than what was written.
+#
+# None of it was still doing anything: the template takes no token or credential
+# parameter, the stack authenticates to GitHub through the CodeStar connection it
+# creates, the La Marzocco credentials live in the secret the stack owns, and the
+# REPLACE_WITH_* placeholders the seds looked for appear nowhere outside those
+# sed patterns. So the whole pipeline is gone rather than hardened, which also
+# removes the temporary file it needed and any question of cleaning it up.
 echo -e "${YELLOW}Step 1: Checking if pipeline stack exists...${NC}"
 
 # Check if stack exists
@@ -68,7 +78,7 @@ if aws cloudformation describe-stacks --stack-name "$STACK_NAME" --profile "$PRO
     aws cloudformation update-stack \
         --stack-name "$STACK_NAME" \
         --template-body file://cloudformation/pipeline.yaml \
-        --parameters file://"$TEMP_PARAMS" \
+        --parameters file://cloudformation/pipeline-parameters.json \
         --capabilities CAPABILITY_NAMED_IAM \
         --profile "$PROFILE" \
         --region "$REGION"
@@ -83,7 +93,7 @@ else
     aws cloudformation create-stack \
         --stack-name "$STACK_NAME" \
         --template-body file://cloudformation/pipeline.yaml \
-        --parameters file://"$TEMP_PARAMS" \
+        --parameters file://cloudformation/pipeline-parameters.json \
         --capabilities CAPABILITY_NAMED_IAM \
         --profile "$PROFILE" \
         --region "$REGION"
@@ -94,9 +104,6 @@ else
         --profile "$PROFILE" \
         --region "$REGION"
 fi
-
-# Clean up temporary file
-rm "$TEMP_PARAMS"
 
 echo -e "${GREEN}✅ Pipeline deployment completed successfully!${NC}"
 
