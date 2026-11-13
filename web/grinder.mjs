@@ -19,6 +19,38 @@ const DEFAULT_TARGETS = { ratio: 2.0, time_s: 28 };
 
 const num = (v, digits = 2) => (Number.isFinite(v) ? v.toFixed(digits) : '—');
 const mm = v => (Number.isFinite(v) ? `${v.toFixed(3)} mm` : '—');
+
+/* How many grams the targets are actually asking for, and from how much coffee.
+ *
+ * Neither number is a new input and neither is sent by the API. The advisor
+ * builds its flow target as (dose * ratio) / time, so multiplying that flow by
+ * the same time gives the dose * ratio it was built from - the grams out you are
+ * aiming for - and dividing that by the ratio recovers the dose the grinder
+ * weighed. Both are therefore derived from values already on screen.
+ *
+ * This exists because the targets form takes a ratio and a time, and those two
+ * do not tell you the one number you weigh on the scale. Working out 18.0 x 2.04
+ * by hand, every time, is exactly the arithmetic the headline change removed
+ * from the grind setting.
+ *
+ * Time is not derivable the same way and is not treated as if it were: a ratio
+ * fixes the grams out, not how long they take, so both remain real inputs. */
+export function targetYield(advice, targets) {
+  const flow = advice?.target_flow;
+  const time = advice?.target_time_s ?? targets?.time_s;
+  const ratio = targets?.ratio;
+  if (!Number.isFinite(flow) || !Number.isFinite(time)) {
+    return { value: '—', note: 'needs a flow target' };
+  }
+  const grams = flow * time;
+  if (!Number.isFinite(ratio) || ratio <= 0) {
+    return { value: `${num(grams, 1)} g`, note: 'out' };
+  }
+  return {
+    value: `${num(grams, 1)} g`,
+    note: `out of ${num(grams / ratio, 1)} g in, at 1:${num(ratio, 2)}`,
+  };
+}
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
@@ -149,9 +181,11 @@ function renderAdvice(root, grinder) {
 
   metrics.hidden = false;
   const t = state.targets;
+  const yieldTarget = targetYield(advice, t);
   const pairs = [
     ['Flow now', `${num(advice.observed_flow)} g/s`, `${num(advice.observed_time_s, 0)} s`],
     ['Flow target', `${num(advice.target_flow)} g/s`, `${num(advice.target_time_s ?? t.time_s, 0)} s at 1:${num(t.ratio, 1)}`],
+    ['Target yield', yieldTarget.value, yieldTarget.note],
     ['Setting now', mm(advice.current_mm), `${advice.shots_used || 0} shot(s) used`],
     ['Suggested', mm(advice.suggested_mm),
       Number.isFinite(advice.delta_mm) ? `${advice.delta_mm >= 0 ? '+' : ''}${advice.delta_mm.toFixed(3)} mm` : 'no change yet'],
