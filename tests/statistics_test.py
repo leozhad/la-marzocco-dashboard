@@ -15,9 +15,30 @@ from botocore.exceptions import ClientError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from lambda_function import DashboardCloudClient, LaMarzoccoDashboard, extract_statistics, frontend_bundle
-from pylamarzocco.const import CUSTOMER_APP_URL
-from pylamarzocco.models import ThingStatistics
+# pylamarzocco is a production dependency that buildspec.yml installs into the
+# Lambda bundle; it is not present on a development machine unless someone has
+# installed requirements.txt by hand. Importing it unguarded made this file
+# abort collection for the ENTIRE suite - so `pytest tests/` has been reporting
+# one error and running nothing, and every run in this repo needed
+# --ignore=tests/statistics_test.py to see any result at all. Skipping instead
+# means the other 150-odd tests report normally and this file's absence is
+# visible as a skip rather than hidden behind a crash.
+try:
+    from lambda_function import (DashboardCloudClient, LaMarzoccoDashboard,
+                                 extract_statistics, frontend_bundle)
+    from pylamarzocco.const import CUSTOMER_APP_URL
+    from pylamarzocco.models import ThingStatistics
+except ModuleNotFoundError as exc:  # pragma: no cover - environment dependent
+    _MISSING = exc.name
+    DashboardCloudClient = LaMarzoccoDashboard = None
+    extract_statistics = frontend_bundle = None
+    CUSTOMER_APP_URL = None
+    ThingStatistics = None
+else:
+    _MISSING = None
+
+_needs_dep = unittest.skipIf(_MISSING is not None,
+                             "needs the %s production dependency" % _MISSING)
 
 
 def statistics_payload():
@@ -61,6 +82,7 @@ def extract(payload):
     return extract_statistics(ThingStatistics.from_dict(deepcopy(payload)), payload)
 
 
+@_needs_dep
 class StatisticsTests(unittest.TestCase):
     def test_lifetime_counts_are_not_replaced_by_weekly_counts(self):
         result = extract(statistics_payload())
@@ -117,6 +139,7 @@ class StatisticsTests(unittest.TestCase):
         self.assertIsNone(result["usage_trend"])
 
 
+@_needs_dep
 class ClientAndCollectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_client_keeps_raw_fields_omitted_by_models(self):
         payload = statistics_payload()
@@ -202,6 +225,7 @@ class ClientAndCollectionTests(unittest.IsolatedAsyncioTestCase):
         dashboard.invalidate_cloudfront.assert_not_awaited()
 
 
+@_needs_dep
 class FrontendPublicationTests(unittest.IsolatedAsyncioTestCase):
     def dashboard(self):
         dashboard = object.__new__(LaMarzoccoDashboard)

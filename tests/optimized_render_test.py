@@ -15,7 +15,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import lambda_function_optimized
+# The module under test imports pylamarzocco at import time, which is a
+# production dependency installed by buildspec.yml rather than something present
+# on a development machine. Skip rather than error when it is absent: an
+# ImportError here aborts collection for the whole suite, which is how this file
+# turned a green run red and hid the result it exists to report. statistics_test
+# has the same dependency and still fails this way; that is pre-existing, and
+# worth fixing the same way separately.
+try:
+    import lambda_function_optimized
+except ModuleNotFoundError as exc:  # pragma: no cover - environment dependent
+    lambda_function_optimized = None
+    _MISSING = exc.name
+else:
+    _MISSING = None
 
 
 def _render(name, image_url, scale_name):
@@ -56,6 +69,8 @@ def _render(name, image_url, scale_name):
     return lambda_function_optimized.LaMarzoccoDashboard.generate_dashboard_html(dashboard, data)
 
 
+@unittest.skipIf(lambda_function_optimized is None,
+                 "needs the %s production dependency" % _MISSING)
 class OptimizedRenderTest(unittest.TestCase):
     def test_cloud_strings_cannot_inject_markup(self):
         html = _render(
