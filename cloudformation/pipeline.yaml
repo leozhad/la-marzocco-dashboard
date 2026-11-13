@@ -55,6 +55,30 @@ Parameters:
       name one of this project's functions. Resolve it with:
       aws kms describe-key --key-id alias/aws/lambda --query KeyMetadata.KeyId
 
+  LogApiId:
+    Type: String
+    Default: none
+    AllowedPattern: '^(none|[a-z0-9]{10})$'
+    ConstraintDescription: >-
+      Must be a bare 10 character API Gateway id, or the literal 'none'. No
+      wildcards: this value is interpolated into the device boundary's
+      execute-api ARN, so a '*' would raise the ceiling to the same route on
+      every API in the account.
+    Description: >-
+      Id of the REST API that serves /api/device, which lives in the
+      application stack rather than this one. The device boundary pins
+      execute-api:Invoke to this API, so the ceiling covers one route on one
+      API instead of that route on any API in the account.
+
+      It is a parameter because the two stacks cannot reference each other: the
+      boundary has to exist before the application stack may create a role, so
+      the boundary cannot be built from a resource the application stack has
+      not created yet. The default 'none' cannot match a real API id, so an
+      un-supplied value denies the device rather than widening the ceiling -
+      wrong in the safe direction. Resolve the real value with:
+      aws cloudformation describe-stack-resource --stack-name la-marzocco-dashboard
+      --logical-resource-id EspressoLogApi --query StackResourceDetail.PhysicalResourceId
+
   DomainName:
     Type: String
     Description: Domain name for the dashboard
@@ -438,13 +462,15 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          # The device's whole job: hand its readings to the write API. The route
-          # is named rather than wildcarded, so this does not extend to the
-          # owner's route on the same API.
+          # The device's whole job: hand its readings to the write API. The API
+          # and the route are both named rather than wildcarded, so this extends
+          # neither to the owner's route on the same API nor to the same route
+          # on another API in the account. The stage stays wildcarded because
+          # the application stack names it and this stack does not know it.
           - Sid: InvokeDeviceRoute
             Effect: Allow
             Action: execute-api:Invoke
-            Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/*/POST/api/device'
+            Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LogApiId}/*/POST/api/device'
           # Nothing else, stated rather than implied. A boundary is already a
           # ceiling, so these denies add no restriction today - they exist so
           # that widening the Allow above cannot quietly reach further, which is
@@ -854,13 +880,36 @@ Resources:
           # Roles Anywhere, so the device can exchange a certificate for
           # short-lived credentials instead of holding a static token.
           #
-          # Trust anchors and profiles are account-level and their ids are
-          # generated at create time, so there is no id to pin in a policy
-          # written beforehand - the same shape as the CloudFront creates.
-          - Sid: DeviceIdentity
+          # Split in two because the service authorization reference splits the
+          # actions in two. CreateTrustAnchor and CreateProfile define no
+          # resource type at all, so Resource has to be '*' for them - there is
+          # nothing to name before the id is generated. What they DO support is
+          # aws:RequestTag, so the create is gated on the resource being tagged
+          # as ours on the way in. Every other action here does take a typed
+          # resource and aws:ResourceTag, so those are pinned to the two
+          # resource types and gated on the tag the create had to set.
+          #
+          # The effect is that this role can only ever create tagged resources,
+          # and can only ever modify resources carrying that tag - so it cannot
+          # repoint, disable or delete a trust anchor belonging to anything else
+          # in the account, which an unconditional Resource '*' would have let
+          # it do. Creating a NEW trust anchor against an attacker's CA is still
+          # possible (the service offers no way to constrain that), but it grants
+          # nothing on its own: a profile can only hand out a role, PassStackRoles
+          # below passes only role/la-marzocco-dashboard-*, and every one of those
+          # is capped by one of the two permissions boundaries in this template.
+          - Sid: DeviceIdentityCreate
             Effect: Allow
             Action:
               - rolesanywhere:CreateTrustAnchor
+              - rolesanywhere:CreateProfile
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:RequestTag/ManagedBy: la-marzocco-dashboard
+          - Sid: DeviceIdentityManageOwnResources
+            Effect: Allow
+            Action:
               - rolesanywhere:GetTrustAnchor
               - rolesanywhere:UpdateTrustAnchor
               - rolesanywhere:DeleteTrustAnchor
@@ -868,7 +917,6 @@ Resources:
               - rolesanywhere:DisableTrustAnchor
               - rolesanywhere:PutNotificationSettings
               - rolesanywhere:ResetNotificationSettings
-              - rolesanywhere:CreateProfile
               - rolesanywhere:GetProfile
               - rolesanywhere:UpdateProfile
               - rolesanywhere:DeleteProfile
@@ -876,18 +924,45 @@ Resources:
               - rolesanywhere:DisableProfile
               - rolesanywhere:PutAttributeMapping
               - rolesanywhere:DeleteAttributeMapping
-              - rolesanywhere:ListTagsForResource
-              - rolesanywhere:TagResource
               - rolesanywhere:UntagResource
+            Resource:
+              - !Sub 'arn:aws:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/*'
+              - !Sub 'arn:aws:rolesanywhere:${AWS::Region}:${AWS::AccountId}:profile/*'
+            Condition:
+              StringEquals:
+                aws:ResourceTag/ManagedBy: la-marzocco-dashboard
+          # Tagging is gated on the tag being written rather than on one already
+          # being there, so that a create-then-tag sequence works whichever way
+          # CloudFormation orders it. The condition still means this role can
+          # only ever write our own tag, and UntagResource above can only strip
+          # tags from a resource that already carries it.
+          - Sid: DeviceIdentityTag
+            Effect: Allow
+            Action: rolesanywhere:TagResource
+            Resource:
+              - !Sub 'arn:aws:rolesanywhere:${AWS::Region}:${AWS::AccountId}:trust-anchor/*'
+              - !Sub 'arn:aws:rolesanywhere:${AWS::Region}:${AWS::AccountId}:profile/*'
+            Condition:
+              StringEquals:
+                aws:RequestTag/ManagedBy: la-marzocco-dashboard
+          # ListTagsForResource defines neither a resource type nor any
+          # condition key in the service authorization reference, so it can only
+          # be written unconditionally. It is read-only.
+          - Sid: DeviceIdentityListTags
+            Effect: Allow
+            Action: rolesanywhere:ListTagsForResource
             Resource: '*'
           # The Profile handler reads the role and any session policy it
-          # references before accepting them.
+          # references before accepting them. Pinned to this project's roles and
+          # to the boundary policies, rather than every role in the account.
           - Sid: DeviceIdentityReads
             Effect: Allow
             Action:
               - iam:GetRole
               - iam:GetPolicy
-            Resource: '*'
+            Resource:
+              - !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
+              - !Sub 'arn:aws:iam::${AWS::AccountId}:policy/${AWS::StackName}-*'
           # Roles Anywhere needs its service-linked role on first use.
           - Sid: DeviceIdentityServiceLinkedRole
             Effect: Allow
