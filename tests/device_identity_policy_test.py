@@ -160,19 +160,65 @@ class DeviceIdentityPolicyTest(unittest.TestCase):
             self.assertNotEqual(arn, '*')
             self.assertRegex(arn, r'^arn:aws:iam::\$\{AWS::AccountId\}:(role|policy)/')
 
-    def test_passrole_reaches_rolesanywhere_but_only_our_roles(self):
-        """Creating a profile passes a role; only our prefixed roles may go."""
+    def test_tagging_cannot_be_used_to_acquire_ownership(self):
+        """The escalation this policy had: tag a foreign resource, then mutate it.
+
+        Gating TagResource on aws:RequestTag alone let the role write the very
+        tag the mutating statement trusts, so it could adopt another workload's
+        trust anchor and then update or delete it. The resource-side condition
+        is what makes ownership only confirmable, never acquirable.
+        """
+        tag = self.by_sid['DeviceIdentityTag']
+        equals = tag['Condition']['StringEquals']
+        self.assertEqual(equals.get('aws:ResourceTag/ManagedBy'), OWNER_TAG,
+                         'TagResource must require the resource to be ours already')
+        self.assertEqual(equals.get('aws:RequestTag/ManagedBy'), OWNER_TAG,
+                         'TagResource must still only write our own tag value')
+
+    def test_every_tag_write_is_gated_on_existing_ownership(self):
+        """Any action that can set a tag must check the resource side too.
+
+        Stated over all statements rather than one Sid, so adding another
+        tag-writing action in a new statement cannot reopen the same hole.
+        """
+        writers = {'rolesanywhere:TagResource', 'rolesanywhere:UntagResource'}
+        for statement in self.statements:
+            actions = set(_as_list(statement.get('Action')))
+            if not actions & writers:
+                continue
+            equals = (statement.get('Condition') or {}).get('StringEquals') or {}
+            self.assertEqual(
+                equals.get('aws:ResourceTag/ManagedBy'), OWNER_TAG,
+                '%s may write tags without proving the resource is ours'
+                % statement.get('Sid'),
+            )
+
+    def test_rolesanywhere_is_passed_one_named_role_not_the_prefix(self):
+        """A profile makes its role assumable from outside; the prefix is too wide.
+
+        The other services receive a role attached to compute this template
+        defines, so a prefix is fine for them. Roles Anywhere is different: any
+        future la-marzocco-dashboard-* role would become eligible to be exposed
+        outside the account the day it was added.
+        """
         statements = (self.template['Resources']['DeployIamPolicy']
                       ['Properties']['PolicyDocument']['Statement'])
-        passrole = next(s for s in statements if s.get('Sid') == 'PassStackRoles')
-        self.assertIn(
-            'rolesanywhere.amazonaws.com',
-            passrole['Condition']['StringEquals']['iam:PassedToService'],
+        by_sid = {s.get('Sid'): s for s in statements}
+
+        general = by_sid['PassStackRoles']
+        services = _as_list(general['Condition']['StringEquals']['iam:PassedToService'])
+        self.assertNotIn('rolesanywhere.amazonaws.com', services,
+                         'the prefixed PassRole must not reach Roles Anywhere')
+
+        device = by_sid['PassDeviceRoleToRolesAnywhere']
+        self.assertEqual(
+            _as_list(device['Condition']['StringEquals']['iam:PassedToService']),
+            ['rolesanywhere.amazonaws.com'],
         )
-        self.assertRegex(
-            _text(passrole['Resource']),
-            r'role/la-marzocco-dashboard-\*$',
-        )
+        arn = _text(device['Resource'])
+        self.assertTrue(arn.endswith(':role/la-marzocco-dashboard-device'),
+                        'the device role must be named in full, got %r' % arn)
+        self.assertNotIn('*', arn)
 
 
 class DeviceBoundaryApiPinTest(unittest.TestCase):
@@ -197,6 +243,22 @@ class DeviceBoundaryApiPinTest(unittest.TestCase):
     def test_the_boundary_holds_exactly_one_allow(self):
         allows = [s for s in self.by_sid.values() if s.get('Effect') == 'Allow']
         self.assertEqual(len(allows), 1, 'a second Allow widens the device ceiling')
+
+    def test_another_api_stays_unreachable_even_if_the_allow_is_widened(self):
+        """The route does not exist yet, so the Allow will be tempting to widen.
+
+        A NotResource Deny pinned to this API means the worst case of wildcarding
+        the Allow is losing the route restriction, not reaching every API in the
+        account.
+        """
+        deny = self.by_sid['NeverAnotherApi']
+        self.assertEqual(deny['Effect'], 'Deny')
+        self.assertEqual(_as_list(deny['Action']), ['execute-api:*'])
+        self.assertNotIn('Resource', deny,
+                         'a Resource alongside NotResource would not deny other APIs')
+        arn = _text(deny['NotResource'])
+        self.assertIn('${LogApiId}', arn)
+        self.assertIn('${AWS::AccountId}', arn)
 
     def test_the_api_id_parameter_cannot_be_a_wildcard(self):
         param = self.template['Parameters']['LogApiId']

@@ -471,6 +471,21 @@ Resources:
             Effect: Allow
             Action: execute-api:Invoke
             Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LogApiId}/*/POST/api/device'
+          # The one Allow above names this API; this Deny is what makes that
+          # stick if the Allow is ever loosened.
+          #
+          # The route it points at does not exist yet - the deployed API defines
+          # only GET and POST /api/log - so the device cannot call anything
+          # today, which is correct for a change that adds permissions ahead of
+          # the resources that use them. The hazard is the obvious reaction when
+          # the device first fails: widen the Allow to a wildcard and move on.
+          # NotResource here means that even a wildcarded Allow reaches no API
+          # but this one, so the worst case of that reaction is losing the route
+          # restriction rather than reaching every API in the account.
+          - Sid: NeverAnotherApi
+            Effect: Deny
+            Action: execute-api:*
+            NotResource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LogApiId}/*'
           # Nothing else, stated rather than implied. A boundary is already a
           # ceiling, so these denies add no restriction today - they exist so
           # that widening the Allow above cannot quietly reach further, which is
@@ -931,11 +946,26 @@ Resources:
             Condition:
               StringEquals:
                 aws:ResourceTag/ManagedBy: la-marzocco-dashboard
-          # Tagging is gated on the tag being written rather than on one already
-          # being there, so that a create-then-tag sequence works whichever way
-          # CloudFormation orders it. The condition still means this role can
-          # only ever write our own tag, and UntagResource above can only strip
-          # tags from a resource that already carries it.
+          # Tagging needs BOTH conditions, and the resource-side one is the
+          # load-bearing half.
+          #
+          # Gating this on aws:RequestTag alone - the tag being written - was an
+          # escalation path, not a restriction: the tag it may write is the same
+          # tag the statement above trusts, so the role could tag a trust anchor
+          # belonging to another workload and then update, disable or delete it
+          # under its own ResourceTag gate. The gate was self-satisfiable, which
+          # is worse than the unscoped Resource '*' it replaced, because it read
+          # as a control.
+          #
+          # Requiring aws:ResourceTag as well means a resource must already be
+          # ours before its tags can be touched, so ownership can never be
+          # acquired, only confirmed. That still permits the only case this
+          # grant exists for - re-tagging a resource we created - because the
+          # create above cannot succeed at all unless it passes the tag in the
+          # create call, so by the time anything could call TagResource the tag
+          # is already on the resource. If CloudFormation ever stopped tagging
+          # on create, the create would be denied first: a loud failure, not a
+          # silent hole.
           - Sid: DeviceIdentityTag
             Effect: Allow
             Action: rolesanywhere:TagResource
@@ -945,6 +975,7 @@ Resources:
             Condition:
               StringEquals:
                 aws:RequestTag/ManagedBy: la-marzocco-dashboard
+                aws:ResourceTag/ManagedBy: la-marzocco-dashboard
           # ListTagsForResource defines neither a resource type nor any
           # condition key in the service authorization reference, so it can only
           # be written unconditionally. It is read-only.
@@ -1073,9 +1104,23 @@ Resources:
                   - lambda.amazonaws.com
                   - events.amazonaws.com
                   - apigateway.amazonaws.com
-                  # Creating a Roles Anywhere profile passes the device role to
-                  # the service; without this the profile create is denied.
-                  - rolesanywhere.amazonaws.com
+          # Roles Anywhere is passed exactly one role, named in full, rather
+          # than sharing the prefix above.
+          #
+          # The prefix is right for the other three services, where a role is
+          # passed to a compute resource this template also defines. It is wrong
+          # here, because a Roles Anywhere profile turns the role it is given
+          # into something an outside certificate holder can assume. Any future
+          # la-marzocco-dashboard-* role - including one added for an unrelated
+          # purpose, with permissions nobody intended to expose outside the
+          # account - would otherwise be eligible the day it appeared.
+          - Sid: PassDeviceRoleToRolesAnywhere
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-device'
+            Condition:
+              StringEquals:
+                iam:PassedToService: rolesanywhere.amazonaws.com
 
   # CodePipeline Service Role
   CodePipelineServiceRole:
