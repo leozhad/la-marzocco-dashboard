@@ -128,6 +128,42 @@ Parameters:
       optional boundary would mean a deploy that merely forgot the parameter
       silently produced six unconstrained roles.
 
+  DeviceCaCertificate:
+    Type: String
+    MinLength: 100
+    AllowedPattern: '^-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*$'
+    ConstraintDescription: >-
+      Must be exactly one PEM-encoded certificate, header and footer included.
+      The pattern is what stops a private key or a bundle of several CAs being
+      pasted here: a second BEGIN block would widen the trust anchor to another
+      CA, and every certificate that CA ever signs could then present itself as
+      a device. Base64 and whitespace only between the markers, so a PEM with
+      textual openssl output above it is rejected rather than half-parsed.
+    Description: >-
+      PEM certificate of the offline device CA, registered below as a Roles
+      Anywhere trust anchor of source type CERTIFICATE_BUNDLE. Public material,
+      not a secret - it is the certificate, never the key, which stays offline
+      on the operator's Mac. Required with no default on purpose: a default
+      would mean some other CA's certificate is the one trusted when a deploy
+      forgets the parameter.
+
+  DeviceCertificateCommonName:
+    Type: String
+    Default: gbw-bridge
+    MinLength: 3
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+    ConstraintDescription: >-
+      Lowercase letters, digits and hyphens. No wildcards: this is interpolated
+      into a StringEquals on aws:PrincipalTag/x509Subject/CN in the device
+      role's trust policy, and a '*' there would let every certificate the CA
+      ever signs assume the role, which is the whole control. StringEquals is
+      an exact, case-sensitive comparison rather than a pattern match, so this
+      has to be the certificate's CN character for character.
+    Description: >-
+      Subject common name of the bridge's device certificate. Pinning it is
+      what keeps the trust anchor from being a blanket grant: the anchor says
+      which CA may vouch, this says which certificate from that CA.
+
 Conditions:
   # Everything reachable from the internet for the grinder feature exists only while
   # this is true: the API, its CloudFront route, and the origin secret. With it off
@@ -1171,6 +1207,145 @@ Resources:
           QueryStringBehavior: none
 
   # ---------------------------------------------------------------------------
+  # Device identity for the bridge, per SEC02-BP02 step 4, which names Roles
+  # Anywhere for workloads outside AWS. What it replaces is a 48-character
+  # bearer token sitting in a file on a Raspberry Pi on the house network: a
+  # credential that never expires, that the API cannot distinguish from a copy
+  # of itself, and that can only be revoked by rotating the secret and
+  # redeploying. A certificate the Pi exchanges for 15-minute credentials
+  # inverts all three.
+  #
+  # The device signs SigV4 and calls the execute-api hostname directly instead
+  # of going through CloudFront, because SigV4 covers the Host header and
+  # CloudFront rewrites it to the origin domain, so every signature would fail
+  # at the API. That is why this grants nothing on /api/log: the browser keeps
+  # its own token on the CloudFront path, and the two routes stay separate.
+  #
+  # Everything here is internet-reachable identity for the write API, so it
+  # lives and dies with the feature flag like the rest of that surface.
+  # ---------------------------------------------------------------------------
+
+  # An external CA rather than AWS Private CA, which is $400/month for a CA
+  # whose entire job is signing one certificate for one Raspberry Pi. The
+  # trade is that nothing here manages the CA's lifecycle: expiry and
+  # revocation are the operator's, and a replacement CA certificate is a
+  # parameter change to this stack. CERTIFICATE_BUNDLE is the source type that
+  # takes such a CA as PEM; AWS_ACM_PCA is the other and would want a Private
+  # CA ARN.
+  EspressoDeviceTrustAnchor:
+    Type: AWS::RolesAnywhere::TrustAnchor
+    Condition: GrinderEnabled
+    Properties:
+      Name: !Sub '${ProjectName}-device-ca'
+      Enabled: true
+      Source:
+        SourceType: CERTIFICATE_BUNDLE
+        SourceData:
+          X509CertificateData: !Ref DeviceCaCertificate
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # No SessionPolicy and no ManagedPolicyArns. Both exist to scope a session
+  # down below the role it assumes, and there is nothing here left to scope
+  # down to: the role holds one action on one route. A session policy would be
+  # a verbatim copy of the role's own policy, so all it could add is a second
+  # place to keep in sync - and the failure mode of those two drifting is the
+  # device losing access while the role still reads as correct.
+  #
+  # DurationSeconds is the lever that does narrow something. 900 is the floor
+  # the API permits, against a default of 3600. The bridge polls every two
+  # minutes and the credential helper refreshes on demand, so nothing needs a
+  # longer session, and this is the window in which a credential lifted off the
+  # Pi stays useful.
+  EspressoDeviceProfile:
+    Type: AWS::RolesAnywhere::Profile
+    Condition: GrinderEnabled
+    Properties:
+      Name: !Sub '${ProjectName}-device'
+      Enabled: true
+      DurationSeconds: 900
+      RoleArns:
+        - !GetAtt EspressoDeviceRole.Arn
+      # The session name lands in the assumed-role ARN on every CloudTrail
+      # event. Left false so Roles Anywhere sets it itself, from the hex serial
+      # number of the certificate presented, which the device cannot choose:
+      # calls stay attributable to one issued certificate even after the CN is
+      # reused for a replacement. True would hand that choice to the caller.
+      AcceptRoleSessionName: false
+      # Stated rather than left to the service default, because this list
+      # decides whether the trust policy below can match at all. A profile
+      # whose rules omit CN (and '*') for x509Subject never populates
+      # aws:PrincipalTag/x509Subject/CN, and a StringEquals on an absent key
+      # evaluates false - the device would authenticate against the CA
+      # correctly and still be refused, with nothing in the template looking
+      # wrong. Mapping only the subject CN also keeps issuer and SAN values
+      # from becoming session tags that some later resource policy matches by
+      # accident.
+      AttributeMappings:
+        - CertificateField: x509Subject
+          MappingRules:
+            - Specifier: CN
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  EspressoDeviceRole:
+    Type: AWS::IAM::Role
+    Condition: GrinderEnabled
+    Properties:
+      # Named, unlike the Lambda roles, because the Pi's credential helper
+      # config carries this ARN. A generated name would change on any
+      # replacement and strand the device with no error on the AWS side.
+      RoleName: !Sub '${ProjectName}-device'
+      Description: Bridge device identity, assumed through IAM Roles Anywhere
+      PermissionsBoundary: !Ref AppRoleBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: rolesanywhere.amazonaws.com
+            # TagSession and SetSourceIdentity are not optional extras here.
+            # CreateSession always sets the certificate's attributes as session
+            # tags and its subject CN as the source identity, so a trust policy
+            # granting only sts:AssumeRole refuses every request.
+            Action:
+              - sts:AssumeRole
+              - sts:TagSession
+              - sts:SetSourceIdentity
+            Condition:
+              # Two independent facts, both required, because each alone is a
+              # hole. Without the trust anchor this trusts a service principal,
+              # so any trust anchor anyone creates in this account - pointing
+              # at any CA at all - could assume the role; that is the confused
+              # deputy case. Without the CN it trusts every certificate the
+              # offline CA signs, so a second device certificate issued for
+              # some unrelated purpose could write shots.
+              ArnEquals:
+                aws:SourceArn: !GetAtt EspressoDeviceTrustAnchor.TrustAnchorArn
+              StringEquals:
+                aws:PrincipalTag/x509Subject/CN: !Ref DeviceCertificateCommonName
+      Policies:
+        - PolicyName: espresso-device-write
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # One method, one path, one stage, and nothing else - no table, no
+              # bucket, no secret. The device posts a reading and that is all it
+              # can do; the Lambda behind the route is what touches DynamoDB.
+              #
+              # Spelled out rather than wildcarded in any position. '*/POST/*'
+              # would also reach /api/log, letting the device write through the
+              # browser's route and past whatever that route checks;
+              # '$default/*/api/device' would add the methods API Gateway
+              # currently 404s, which is a grant waiting for someone to add a
+              # DELETE. $default is the literal stage name, not a wildcard.
+              - Effect: Allow
+                Action: execute-api:Invoke
+                Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${EspressoLogApi}/$default/POST/api/device'
+
+  # ---------------------------------------------------------------------------
   # Alarms. E-mailed to AlertRecipient via SNS; AWS sends a one-time subscription
   # confirmation that must be clicked before alarms are delivered.
   #
@@ -1350,3 +1525,22 @@ Outputs:
   AlertTopicArn:
     Description: SNS topic for alarms; confirm the e-mail subscription once
     Value: !Ref AlertTopic
+
+  # The three values the Pi's credential helper needs, together, so configuring
+  # the bridge is a stack read rather than three console pages. None is a
+  # secret: possession of all three is useless without the device private key,
+  # which never leaves the Pi.
+  EspressoDeviceTrustAnchorArn:
+    Condition: GrinderEnabled
+    Description: Roles Anywhere trust anchor for the device CA
+    Value: !GetAtt EspressoDeviceTrustAnchor.TrustAnchorArn
+
+  EspressoDeviceProfileArn:
+    Condition: GrinderEnabled
+    Description: Roles Anywhere profile the bridge presents to CreateSession
+    Value: !GetAtt EspressoDeviceProfile.ProfileArn
+
+  EspressoDeviceRoleArn:
+    Condition: GrinderEnabled
+    Description: Role the bridge assumes to sign POST /api/device with SigV4
+    Value: !GetAtt EspressoDeviceRole.Arn
