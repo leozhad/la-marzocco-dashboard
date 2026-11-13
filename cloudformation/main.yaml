@@ -1005,19 +1005,6 @@ Resources:
         PasswordLength: 48
         ExcludePunctuation: true
 
-  # A second, separate token for the Raspberry Pi bridge. The API lets it write
-  # only grinds and status, so a compromised Pi cannot touch bags or targets.
-  EspressoBridgeToken:
-    Type: AWS::SecretsManager::Secret
-    Properties:
-      Name: !Sub '${ProjectName}-bridge-token'
-      Description: Bearer token for the grinder bridge (grinds and status only)
-      GenerateSecretString:
-        SecretStringTemplate: '{}'
-        GenerateStringKey: token
-        PasswordLength: 48
-        ExcludePunctuation: true
-
   EspressoLogFunctionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -1052,7 +1039,6 @@ Resources:
                 Action: secretsmanager:GetSecretValue
                 Resource:
                   - !Ref EspressoLogToken
-                  - !Ref EspressoBridgeToken
                   - !If
                     - GrinderEnabled
                     - !Ref EspressoOriginVerifySecret
@@ -1078,7 +1064,6 @@ Resources:
         Variables:
           TABLE_NAME: !Ref EspressoLogTable
           TOKEN_SECRET_NAME: !Ref EspressoLogToken
-          BRIDGE_TOKEN_SECRET_NAME: !Ref EspressoBridgeToken
           # The name of the secret holding the value, not the value. Empty while
           # the feature is off, and the function refuses every request when it
           # cannot read a value, so both states fail closed.
@@ -1593,10 +1578,6 @@ Outputs:
     Condition: GrinderEnabled
     Description: Write API, reached same-origin through CloudFront
     Value: !Sub 'https://${DomainName}/api/log'
-
-  EspressoBridgeTokenSecret:
-    Description: Secrets Manager secret holding the bridge token (grinds and status only)
-    Value: !Ref EspressoBridgeToken
 
   GrinderFeature:
     Description: Whether the grinder integration is shown on the site

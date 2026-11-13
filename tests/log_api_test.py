@@ -85,8 +85,11 @@ def load_module(origin=ORIGIN, origin_secret_raises=False):
     return module, table
 
 
-def request(method, body=None, token: str | None = TOKEN, origin: str | None = ORIGIN):
+def request(method, body=None, token: str | None = TOKEN, origin: str | None = ORIGIN,
+            route: str | None = None):
     event = {"requestContext": {"http": {"method": method}}, "headers": {}}
+    if route is not None:
+        event["requestContext"]["routeKey"] = route
     if origin is not None:
         event["headers"]["x-origin-verify"] = origin
     if token is not None:
@@ -94,6 +97,19 @@ def request(method, body=None, token: str | None = TOKEN, origin: str | None = O
     if body is not None:
         event["body"] = body if isinstance(body, str) else json.dumps(body)
     return event
+
+
+def device_request(method, body=None):
+    """A request as the bridge now makes one: signed, so no token and no origin.
+
+    The bridge had a bearer token until the device certificate replaced it. These
+    tests used to send that token; they now arrive on the IAM-authorised route
+    instead, which is the only way to be the bridge. Deliberately passing neither
+    a token nor an origin header, because a signed request has neither - it goes
+    straight to execute-api, since SigV4 covers Host and CloudFront rewrites it.
+    """
+    return request(method, body, token=None, origin=None,
+                   route="POST /api/device")
 
 
 class AuthTests(unittest.TestCase):
@@ -284,7 +300,7 @@ class FloatTests(unittest.TestCase):
         self.assertEqual(r["statusCode"], 200)
 
     def test_grinds_with_floats_are_storable(self):
-        r = self.api.handler(request("POST", {"grinds": [GRIND]}, token=BRIDGE_TOKEN))
+        r = self.api.handler(device_request("POST", {"grinds": [GRIND]}))
         self.assertEqual(r["statusCode"], 200)
 
     def test_get_returns_plain_numbers(self):
@@ -300,18 +316,18 @@ class ScopeTests(unittest.TestCase):
         self.api, self.table = load_module()
 
     def test_bridge_can_write_grinds(self):
-        r = self.api.handler(request("POST", {"grinds": [GRIND]}, token=BRIDGE_TOKEN))
+        r = self.api.handler(device_request("POST", {"grinds": [GRIND]}))
         self.assertEqual(r["statusCode"], 200)
         self.assertEqual(json.loads(r["body"])["grinds_written"], 1)
 
     def test_bridge_cannot_touch_bags_or_targets(self):
         for body in ({"bags": [{"name": "x"}]}, {"targets": {"ratio": 2, "time_s": 28}}):
-            r = self.api.handler(request("POST", body, token=BRIDGE_TOKEN))
+            r = self.api.handler(device_request("POST", body))
             self.assertEqual(r["statusCode"], 403, body)
         self.assertEqual(self.table.items, {})
 
     def test_bridge_cannot_read_owner_state(self):
-        self.assertEqual(self.api.handler(request("GET", token=BRIDGE_TOKEN))["statusCode"], 403)
+        self.assertEqual(self.api.handler(device_request("GET"))["statusCode"], 403)
 
     def test_owner_cannot_forge_grinds(self):
         r = self.api.handler(request("POST", {"grinds": [GRIND]}))
@@ -320,8 +336,7 @@ class ScopeTests(unittest.TestCase):
 
     def test_mixed_request_is_refused_entirely(self):
         # One permitted and one forbidden field: nothing at all may be written.
-        r = self.api.handler(request("POST", {"grinds": [GRIND], "bags": [{"name": "x"}]},
-                                     token=BRIDGE_TOKEN))
+        r = self.api.handler(device_request("POST", {"grinds": [GRIND], "bags": [{"name": "x"}]}))
         self.assertEqual(r["statusCode"], 403)
         self.assertEqual(self.table.items, {})
 
@@ -331,7 +346,7 @@ class GrindTests(unittest.TestCase):
         self.api, self.table = load_module()
 
     def post(self, grinds):
-        return self.api.handler(request("POST", {"grinds": grinds}, token=BRIDGE_TOKEN))
+        return self.api.handler(device_request("POST", {"grinds": grinds}))
 
     def test_resending_a_grind_overwrites_rather_than_duplicates(self):
         self.post([GRIND]); self.post([GRIND])
@@ -383,12 +398,12 @@ class StatusTests(unittest.TestCase):
         status = {"observed_utc": time.time(), "serial": "240207042", "model": "E65S GbW",
                   "sw_version": 300, "hw_version": 4, "shots_total": 2229,
                   "kg_ground": 42.58, "errors": 0, "warnings": 0, "restarts": 87}
-        r = self.api.handler(request("POST", {"status": status}, token=BRIDGE_TOKEN))
+        r = self.api.handler(device_request("POST", {"status": status}))
         self.assertEqual(r["statusCode"], 200)
         self.assertIn(("espresso", "status"), self.table.items)
 
     def test_heartbeat_needs_a_time(self):
-        r = self.api.handler(request("POST", {"status": {"serial": "x"}}, token=BRIDGE_TOKEN))
+        r = self.api.handler(device_request("POST", {"status": {"serial": "x"}}))
         self.assertEqual(r["statusCode"], 400)
 
 
@@ -501,7 +516,7 @@ class OriginTests(unittest.TestCase):
         self.assertTrue(any("accepted POST by owner" in m for m in caught.output))
 
         with self.assertLogs(api.logger, level="INFO") as caught:
-            api.handler(request("POST", {"bags": []}, token=BRIDGE_TOKEN))
+            api.handler(device_request("POST", {"bags": []}))
         self.assertTrue(any("outside scope" in m for m in caught.output))
 
     def test_logs_never_contain_a_token_or_a_secret(self):
@@ -511,7 +526,7 @@ class OriginTests(unittest.TestCase):
             lambda: api.handler(request("GET", origin="wrong")),
             lambda: api.handler(request("GET", token="wrong")),
             lambda: api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}})),
-            lambda: api.handler(request("POST", {"bags": []}, token=BRIDGE_TOKEN)),
+            lambda: api.handler(device_request("POST", {"bags": []})),
         ]
         for call in calls:
             with self.assertLogs(api.logger, level="INFO") as caught:
@@ -530,3 +545,49 @@ class OriginTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class RetiredBridgeTokenTest(unittest.TestCase):
+    """The bridge's bearer token is gone, and must not come back.
+
+    It was the weakest credential in the system: 48 characters that never
+    expired, indistinguishable from a copy of itself, revocable only by rotating
+    a secret and redeploying. The bridge now signs with a device certificate and
+    arrives on an IAM-authorised route.
+
+    The failure this guards is quiet. Re-adding BRIDGE_TOKEN_SECRET_NAME to the
+    function's environment, or restoring the second comparison in who(), would
+    make the old token work again - and nothing else would look different. That
+    would reinstate a way to write grinds with no certificate at all.
+    """
+
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def test_the_old_bridge_token_no_longer_authenticates(self):
+        r = self.api.handler(request("POST", {"grinds": [GRIND]}, token=BRIDGE_TOKEN))
+        self.assertEqual(r["statusCode"], 401,
+                         "the retired bridge token was accepted")
+
+    def test_no_token_at_all_identifies_the_bridge(self):
+        """who() may only ever return OWNER or None now."""
+        for token in (BRIDGE_TOKEN, "", "guess", TOKEN + "x", "Bearer " + BRIDGE_TOKEN):
+            caller = self.api.who(request("POST", token=token))
+            self.assertIn(caller, (self.api.OWNER, None))
+            self.assertNotEqual(caller, self.api.BRIDGE,
+                                "%r was taken for the bridge" % token)
+
+    def test_the_owner_token_still_works(self):
+        self.assertEqual(self.api.who(request("GET", token=TOKEN)), self.api.OWNER)
+
+    def test_the_handler_reads_no_bridge_token_secret(self):
+        """A leftover env var read is how the old path would creep back."""
+        self.assertFalse(hasattr(self.api, "BRIDGE_TOKEN_SECRET_NAME"),
+                         "log_api still reads BRIDGE_TOKEN_SECRET_NAME")
+
+    def test_the_bridge_scope_survives_even_though_its_token_did_not(self):
+        """BRIDGE is still the caller the device route resolves to, and its
+        scope is still what stops the device writing bags or targets."""
+        self.assertEqual(self.api.SCOPES[self.api.BRIDGE], {"grinds", "status"})
+        self.assertNotIn("bags", self.api.SCOPES[self.api.BRIDGE])
+        self.assertNotIn("targets", self.api.SCOPES[self.api.BRIDGE])

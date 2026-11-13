@@ -3,16 +3,27 @@
 Fronted by API Gateway behind the site's own CloudFront distribution, so callers reach
 it same-origin at /api/log and no CORS is involved.
 
-TWO TOKENS, TWO SCOPES
-----------------------
-* The **owner token** is entered once in the browser. It may read and write bags and
-  targets.
-* The **bridge token** lives on the Raspberry Pi next to the grinder. It may only write
-  grind records and the bridge's status heartbeat.
+TWO CALLERS, TWO SCOPES, TWO KINDS OF CREDENTIAL
+------------------------------------------------
+* The **owner** enters a token once in the browser, and it arrives on /api/log
+  behind CloudFront. It may read and write bags and targets.
+* The **bridge** on the Raspberry Pi holds no token at all. It signs each request
+  with a device certificate, through IAM Roles Anywhere, and arrives on
+  /api/device - a route declared AuthorizationType AWS_IAM, so API Gateway has
+  verified the signature before this code runs. It may only write grind records
+  and the status heartbeat.
 
-So a compromised Pi can inject grind data but cannot touch your bags or targets, and a
-leaked browser token cannot forge grinds. Neither token reaches anything else in the
+So a compromised Pi can inject grind data but cannot touch bags or targets, and a
+leaked browser token cannot forge grinds. Neither reaches anything else in the
 account: the function's IAM role is limited to this one table.
+
+The bridge used to hold a second bearer token here, which was the weakest thing
+in this file: it never expired, the API could not distinguish it from a copy of
+itself, and revoking it meant rotating a secret and redeploying. Its credential
+now lasts fifteen minutes and is derived from a private key that has never left
+the Pi. The token is gone rather than merely unused, because a token that still
+worked would be a way to write grinds without a certificate - which is precisely
+what the migration was for.
 
 SECURITY POSTURE
 ----------------
@@ -55,7 +66,6 @@ logger.setLevel(logging.INFO)
 
 TABLE_NAME = os.environ["TABLE_NAME"]
 TOKEN_SECRET_NAME = os.environ["TOKEN_SECRET_NAME"]
-BRIDGE_TOKEN_SECRET_NAME = os.environ.get("BRIDGE_TOKEN_SECRET_NAME", "")
 # Shared value CloudFront adds as a custom origin header. Requests without it did not
 # come through the site's distribution -- someone calling the execute-api URL directly
 # -- and are refused before any token is examined. Unset means "refuse everything",
@@ -166,22 +176,26 @@ def via_cloudfront(event: dict) -> bool:
 
 
 def who(event: dict) -> str | None:
-    """Return OWNER, BRIDGE, or None."""
+    """Return OWNER, or None. There is no longer a bridge token.
+
+    The bridge used to authenticate here with a second bearer token. It now signs
+    with a device certificate and arrives on /api/device, where API Gateway has
+    already verified the signature, so nothing reaches this function as the
+    bridge any more - and a token that still worked would be a way to write
+    grinds without a certificate, which is the whole thing the migration removed.
+
+    BRIDGE itself stays, because the device route still resolves to that caller
+    and its scope still governs what the device may write. What is gone is the
+    way to become it by presenting a string.
+    """
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     supplied = headers.get("authorization", "")
     if supplied.lower().startswith("bearer "):
         supplied = supplied[7:]
     if not supplied:
         return None
-    # Compare against both, always, so timing does not reveal which token matched.
-    # Both are evaluated every time, so the work does not depend on which
-    # token was supplied.
-    owner = _same(supplied, _secret(TOKEN_SECRET_NAME))
-    bridge = _same(supplied, _secret(BRIDGE_TOKEN_SECRET_NAME))
-    if owner:
+    if _same(supplied, _secret(TOKEN_SECRET_NAME)):
         return OWNER
-    if bridge:
-        return BRIDGE
     return None
 
 
