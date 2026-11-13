@@ -9,6 +9,12 @@ cloudformation/lambda_function.zip
 # Lambda deployment packages
 lambda-deployment-package.zip
 lambda-package/
+log-api-package.zip
+log-api-package/
+# deploy-optimized.sh now writes its rollback copy to a mktemp directory, but
+# ignore the old repository-root name so any copy left by an earlier run cannot
+# be committed.
+lambda_backup.zip
 
 # Python
 __pycache__/

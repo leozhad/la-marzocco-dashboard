@@ -43,16 +43,36 @@ LAMBDA_FUNCTION_NAME=$(aws cloudformation describe-stacks \
 
 if [ -n "$LAMBDA_FUNCTION_NAME" ]; then
     echo "Backing up current function: $LAMBDA_FUNCTION_NAME"
-    
-    # Download current function code
-    aws lambda get-function \
+
+    # The backup goes to a mktemp directory, not to lambda_backup.zip in the
+    # repository root as it used to. It is a copy of the deployed production
+    # bundle, it is not in .gitignore under that name, and nothing ever removed
+    # it, so it sat in the working tree waiting to be picked up by a git add -A.
+    # Kept rather than deleted on exit, because its purpose is rollback - the
+    # path is printed so it can be found.
+    BACKUP_DIR="$(mktemp -d)"
+    chmod 700 "$BACKUP_DIR"
+    BACKUP_PATH="$BACKUP_DIR/lambda_backup.zip"
+
+    # --fail so an error response is not written into the file and then reported
+    # as a successful backup, which is what would have happened before: curl
+    # writes an HTTP error body to -o just as happily as it writes a zip, and
+    # the next line claimed success either way.
+    CODE_LOCATION=$(aws lambda get-function \
         --function-name "$LAMBDA_FUNCTION_NAME" \
         --profile "$AWS_PROFILE" \
         --region "$AWS_REGION" \
         --query 'Code.Location' \
-        --output text | xargs curl -o lambda_backup.zip
-    
-    echo -e "${GREEN}✅ Current function backed up to lambda_backup.zip${NC}"
+        --output text)
+
+    if ! curl --fail --silent --show-error -o "$BACKUP_PATH" "$CODE_LOCATION"; then
+        echo -e "${RED}❌ Failed to download the current function bundle${NC}"
+        echo "Refusing to deploy without a rollback copy."
+        exit 1
+    fi
+    chmod 600 "$BACKUP_PATH"
+
+    echo -e "${GREEN}✅ Current function backed up to $BACKUP_PATH${NC}"
 else
     echo -e "${RED}❌ Could not retrieve Lambda function name${NC}"
     exit 1
