@@ -56,6 +56,7 @@ readonly STACK_NAME="la-marzocco-dashboard"
 # pipeline does, so take them from its exports instead of guessing.
 readonly PIPELINE_STACK="la-marzocco-deployment-pipeline"
 readonly EXPECTED_BOUNDARY_SUFFIX=":policy/la-marzocco-deployment-pipeline-app-role-boundary"
+readonly EXPECTED_DEVICE_BOUNDARY_SUFFIX=":policy/la-marzocco-deployment-pipeline-device-role-boundary"
 
 # Check required variables
 required_vars=("AWS_REGION" "DOMAIN_NAME")
@@ -142,11 +143,13 @@ lookup_export() {
 
 SECRET_ARN="$(lookup_export LaMarzoccoSecretName)"
 BOUNDARY_ARN="$(lookup_export AppRoleBoundaryArn)"
+DEVICE_BOUNDARY_ARN="$(lookup_export DeviceRoleBoundaryArn)"
 
 # Refuse to deploy rather than deploy roles with no permissions boundary. The
 # boundary is the only cap on what the deploy role can grant those roles, so a
 # deploy that silently omitted it would hand out six unconstrained roles.
-for pair in "LaMarzoccoSecretName:$SECRET_ARN" "AppRoleBoundaryArn:$BOUNDARY_ARN"; do
+for pair in "LaMarzoccoSecretName:$SECRET_ARN" "AppRoleBoundaryArn:$BOUNDARY_ARN" \
+            "DeviceRoleBoundaryArn:$DEVICE_BOUNDARY_ARN"; do
     if [ -z "${pair#*:}" ] || [ "${pair#*:}" = "None" ]; then
         echo -e "${RED}Error: ${pair%%:*} is not exported by stack $PIPELINE_STACK.${NC}"
         echo "Deploy cloudformation/pipeline.yaml first; it owns both values."
@@ -166,6 +169,26 @@ case "$BOUNDARY_ARN" in
         ;;
 esac
 echo "  Permissions boundary: $BOUNDARY_ARN"
+
+# The device boundary is a different policy, not a second name for the same one.
+# Supplying the app boundary for the device role caps the device at nothing,
+# because that boundary denies anything without lambda:SourceFunctionArn; going
+# the other way strips a Lambda role's KMS exemption and stops the function
+# starting. Both failures are confusing after the fact, so check here.
+case "$DEVICE_BOUNDARY_ARN" in
+    *"$EXPECTED_DEVICE_BOUNDARY_SUFFIX") ;;
+    *)
+        echo -e "${RED}Error: unexpected device permissions boundary: $DEVICE_BOUNDARY_ARN${NC}"
+        echo "Expected an ARN ending in $EXPECTED_DEVICE_BOUNDARY_SUFFIX"
+        exit 1
+        ;;
+esac
+if [ "$DEVICE_BOUNDARY_ARN" = "$BOUNDARY_ARN" ]; then
+    echo -e "${RED}Error: both boundaries resolved to the same policy.${NC}"
+    echo "The device role needs its own; see DeviceRoleBoundary in pipeline.yaml."
+    exit 1
+fi
+echo "  Device boundary:      $DEVICE_BOUNDARY_ARN"
 
 # Written to the temporary directory, not over the tracked
 # cloudformation/parameters.json as it used to be. Both ARNs below contain the
@@ -198,6 +221,10 @@ cat > "$PARAMS_FILE" << EOF
   {
     "ParameterKey": "AppRoleBoundaryArn",
     "ParameterValue": "$BOUNDARY_ARN"
+  },
+  {
+    "ParameterKey": "DeviceRoleBoundaryArn",
+    "ParameterValue": "$DEVICE_BOUNDARY_ARN"
   }
 ]
 EOF

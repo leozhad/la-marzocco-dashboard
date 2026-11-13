@@ -1237,11 +1237,29 @@ Resources:
                 StackName: la-marzocco-dashboard
                 ChangeSetName: !Sub '${AWS::StackName}-changeset'
                 TemplatePath: BuildOutput::cloudformation/main.yaml
+                # Static parameter values live in a file; only the ones this
+                # stack has to compute are inlined below.
+                #
+                # Not a stylistic split. ParameterOverrides is capped at 1 kB,
+                # and the overrides below already run to about 290 characters.
+                # The device CA certificate is a 696 byte PEM, 710 once JSON
+                # escaped, so inlining it alongside the new boundary ARN comes
+                # to roughly 1,100 and the action fails - at deploy time, after
+                # a build, with a message about the wrong thing.
+                # TemplateConfiguration has no such cap and is what AWS
+                # recommends for exactly this.
+                #
+                # The certificate is public material by construction: it is the
+                # CA's certificate, never its key, which stays offline. So it is
+                # committed rather than injected, which also means a change of
+                # CA is a reviewable diff instead of a deploy-time argument.
+                TemplateConfiguration: BuildOutput::cloudformation/device-params.json
                 ParameterOverrides: !Sub |
                   {
                     "DomainName": "${DomainName}",
                     "LaMarzoccoSecretName": "${LaMarzoccoCredentials}",
                     "AppRoleBoundaryArn": "${AppRoleBoundary}",
+                    "DeviceRoleBoundaryArn": "${DeviceRoleBoundary}",
                     "AlertSenderDomain": "${AlertSenderDomain}"
                   }
                 Capabilities: CAPABILITY_NAMED_IAM
@@ -1450,6 +1468,14 @@ Outputs:
     Value: !Ref AppRoleBoundary
     Export:
       Name: !Sub '${AWS::StackName}-AppRoleBoundaryArn'
+
+  DeviceRoleBoundaryArn:
+    Description: >-
+      Permissions boundary for the device role, which is not a Lambda execution
+      role and so cannot take the boundary above
+    Value: !Ref DeviceRoleBoundary
+    Export:
+      Name: !Sub '${AWS::StackName}-DeviceRoleBoundaryArn'
   
   ArtifactsBucket:
     Description: S3 bucket for pipeline artifacts

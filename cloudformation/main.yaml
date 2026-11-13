@@ -128,6 +128,29 @@ Parameters:
       optional boundary would mean a deploy that merely forgot the parameter
       silently produced six unconstrained roles.
 
+  DeviceRoleBoundaryArn:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:policy/la-marzocco-deployment-pipeline-device-role-boundary$'
+    ConstraintDescription: >-
+      Must be the ARN of the la-marzocco-deployment-pipeline-device-role-boundary
+      policy, pinned by name for the same reason AppRoleBoundaryArn is. Note it
+      is a different policy, not a different name for the same one: supplying
+      the app boundary here would cap the device to nothing, and supplying this
+      one to a Lambda role would strip that role's KMS exemption and stop the
+      function starting.
+    Description: >-
+      Permissions boundary for the device role, which is the one role here that
+      is not a Lambda execution role.
+
+      It needs its own boundary because AppRoleBoundary denies every action
+      whose request carries no lambda:SourceFunctionArn - true of a Raspberry Pi
+      signing SigV4 from a house network - so the device role under that
+      boundary would be capped at nothing at all, and the first symptom would be
+      a device that authenticates correctly and is then refused everything.
+      Leaving the boundary off instead is not an option either: the deploy role
+      may only call iam:CreateRole when a recognised boundary is attached.
+
   DeviceCaCertificate:
     Type: String
     MinLength: 100
@@ -1157,6 +1180,27 @@ Resources:
       RouteKey: 'POST /api/log'
       Target: !Sub 'integrations/${EspressoLogIntegration}'
 
+  # The bridge's own route, separate from the owner's and authorised differently.
+  #
+  # AWS_IAM means API Gateway checks a SigV4 signature before the Lambda runs, so
+  # an unsigned request never reaches application code and the handler does not
+  # have to be trusted to tell a device from a browser. The owner's /api/log
+  # stays AuthorizationType NONE with a bearer token checked in the Lambda,
+  # because a browser cannot sign SigV4 without holding AWS credentials.
+  #
+  # Having two routes rather than one is the point. The device role grants
+  # execute-api:Invoke on this path only, so a stolen device certificate can post
+  # readings and cannot touch bags, targets, or anything the owner's route
+  # accepts - and the owner's token, if it leaks, cannot be replayed here.
+  EspressoDevicePostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: GrinderEnabled
+    Properties:
+      ApiId: !Ref EspressoLogApi
+      RouteKey: 'POST /api/device'
+      AuthorizationType: AWS_IAM
+      Target: !Sub 'integrations/${EspressoLogIntegration}'
+
   EspressoLogAccessLogs:
     Type: AWS::Logs::LogGroup
     Condition: GrinderEnabled
@@ -1188,6 +1232,20 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${EspressoLogApi}/*/*/api/log'
+
+  # A second permission rather than widening the one above to /api/*. The two
+  # paths are authorised differently, so the thing that may invoke this function
+  # on the device path is stated separately from the owner path - widening the
+  # first to cover both would mean any future /api/<anything> route could invoke
+  # it too, which is how a route added later gets reachable by accident.
+  EspressoDeviceInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: GrinderEnabled
+    Properties:
+      FunctionName: !Ref EspressoLogFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${EspressoLogApi}/*/POST/api/device'
 
   # Forward Authorization and the body through to the API, and never cache it.
   EspressoLogOriginPolicy:
@@ -1242,7 +1300,16 @@ Resources:
         SourceType: CERTIFICATE_BUNDLE
         SourceData:
           X509CertificateData: !Ref DeviceCaCertificate
+      # ManagedBy is not decoration: the deploy role may only create a trust
+      # anchor or profile whose request carries ManagedBy=la-marzocco-dashboard,
+      # and may only modify one that already carries it. Drop this tag and the
+      # create is denied; change its value and the stack can create the resource
+      # but never update or delete it again. The literal is deliberate rather
+      # than !Ref ProjectName, because the condition in the pipeline's policy is
+      # a literal too, and the two have to agree character for character.
       Tags:
+        - Key: ManagedBy
+          Value: la-marzocco-dashboard
         - Key: Project
           Value: !Ref ProjectName
 
@@ -1286,7 +1353,16 @@ Resources:
         - CertificateField: x509Subject
           MappingRules:
             - Specifier: CN
+      # ManagedBy is not decoration: the deploy role may only create a trust
+      # anchor or profile whose request carries ManagedBy=la-marzocco-dashboard,
+      # and may only modify one that already carries it. Drop this tag and the
+      # create is denied; change its value and the stack can create the resource
+      # but never update or delete it again. The literal is deliberate rather
+      # than !Ref ProjectName, because the condition in the pipeline's policy is
+      # a literal too, and the two have to agree character for character.
       Tags:
+        - Key: ManagedBy
+          Value: la-marzocco-dashboard
         - Key: Project
           Value: !Ref ProjectName
 
@@ -1299,7 +1375,11 @@ Resources:
       # replacement and strand the device with no error on the AWS side.
       RoleName: !Sub '${ProjectName}-device'
       Description: Bridge device identity, assumed through IAM Roles Anywhere
-      PermissionsBoundary: !Ref AppRoleBoundaryArn
+      # The device boundary, not the app one. Every other role in this template
+      # is a Lambda execution role and takes AppRoleBoundaryArn; this one runs
+      # on a Raspberry Pi, where AppRoleBoundary's "deny anything without
+      # lambda:SourceFunctionArn" would cap it at nothing.
+      PermissionsBoundary: !Ref DeviceRoleBoundaryArn
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
