@@ -458,3 +458,45 @@ class ScaleYieldTests(unittest.TestCase):
                    time_min_s=30.0, time_max_s=36.0)
         self.assertEqual(a.target_yield_g, 36.0)
         self.assertEqual(a.status, "on_target")
+
+
+class WindowTextConsistencyTest(unittest.TestCase):
+    """No branch may print a time that is neither the window nor the aim.
+
+    The ok branch printed targets["time_s"] - "a target of 1.11 g/s (36 s)" while
+    the aim was 33 s and the window 30-36 s. A number matching neither is worse
+    than no number: it looks authoritative and contradicts the line above it.
+    """
+
+    def _samples(self, flow, t):
+        hist = [sample(flow * 0.75, 0.054, dose=18.0, t=t)]
+        return hist + [sample(flow, 0.058, dose=18.0, t=t) for _ in range(4)]
+
+    def test_no_status_prints_a_time_outside_the_window_or_the_aim(self):
+        cases = {
+            "ok": self._samples(36.0 / 44.0, 44.0),
+            "on_target": self._samples(36.0 / 33.0, 33.0),
+            "need_probe": [sample(36.0 / 44.0, 0.058, dose=18.0, t=44.0)
+                           for _ in range(4)],
+        }
+        for expected, samples in cases.items():
+            a = advise(samples, target_yield_g=36.0,
+                       time_min_s=30.0, time_max_s=36.0)
+            self.assertEqual(a.status, expected, a.detail)
+            # Every branch must name the window somewhere, and none may quote a
+            # time that is neither the window nor the aim.
+            #
+            # Asserted as an invariant rather than against one phrasing, because
+            # the three branches word it differently on purpose - "against a
+            # target of 1.09 g/s (30-36 s)" versus "inside the 30-36 s window" -
+            # and a test pinned to one sentence shape just fails on the others.
+            self.assertIn("30-36 s", a.detail,
+                          "%s never names the window: %s" % (expected, a.detail))
+            # The bug: targets["time_s"] leaking in as the target. 36 appears
+            # legitimately as the window's upper bound and as the yield, so what
+            # is checked is that no time is quoted as a target on its own.
+            import re
+            for quoted in re.findall(r"target of [\d.]+ g/s \(([^)]+)\)", a.detail):
+                self.assertIn(quoted, ("30-36 s", "33 s"),
+                              "%s quoted %r as its target, which is neither the "
+                              "window nor the aim" % (expected, quoted))
