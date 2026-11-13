@@ -47,6 +47,25 @@ phases:
       - echo "Post-build phase completed on `date`"
 
 artifacts:
+  # Exactly the three paths the pipeline reads out of BuildOutput, rather than
+  # the '**/*' this replaces. That shipped the whole build workspace: the source
+  # tree, both deployment zips, and lambda-package/ holding every one of those
+  # zips' contents unpacked, so each dependency travelled to the artifacts
+  # bucket twice over.
+  #
+  # Checked each consumer before narrowing it. The Deploy stage's CreateChangeSet
+  # reads BuildOutput::cloudformation/main.yaml. The UpdateLambdaFunction step
+  # extracts the artifact and looks for lambda-deployment-package.zip at the top
+  # level, then optionally log-api-package.zip beside it. Nothing else reads
+  # BuildOutput, no action reads SourceOutput, and main.yaml defines every helper
+  # function with an inline ZipFile, so it pulls nothing else out of the
+  # artifact. cache-optimization.yaml is not referenced by the pipeline at all.
+  #
+  # discard-paths is left at its default of no, so cloudformation/main.yaml keeps
+  # its path and the two zips stay at the top level, which is where each consumer
+  # expects to find them.
   files:
-    - '**/*'
+    - lambda-deployment-package.zip
+    - log-api-package.zip
+    - cloudformation/main.yaml
   name: la-marzocco-dashboard-$(date +%Y-%m-%d-%H-%M-%S)
