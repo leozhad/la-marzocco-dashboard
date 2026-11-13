@@ -33,30 +33,75 @@ hand, and the targeted simulation could not catch it because the list it checked
 was the same list that was wrong.
 """
 import json
+import os
 import re
 import subprocess
 import sys
 
-REGION = "us-west-2"
-ACCOUNT = "079695411357"
-ROLE = f"arn:aws:iam::{ACCOUNT}:role/la-marzocco-deployment-pipeline-cloudformation-role"
-PROFILE = "leo"
+# Nothing here is hardcoded. The account id, the deploy role and every sample
+# ARN are discovered at run time from the caller's own credentials and from the
+# deployed stack. The first version of this script embedded them as literals,
+# which put the account id into the repository - it appeared nowhere else - and
+# handed anyone with read access a list of concrete resources to probe. It also
+# made the script useless in any other account.
+PROFILE = os.environ.get("AWS_PROFILE", "default")
+REGION = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-west-2"
+APP_STACK = os.environ.get("APP_STACK", "la-marzocco-dashboard")
+PIPELINE_STACK = os.environ.get("PIPELINE_STACK", "la-marzocco-deployment-pipeline")
 
-# A representative ARN per service, so the simulation is resource-aware.
-SAMPLE = {
-    "s3": "arn:aws:s3:::la-marzocco-dashboard-exwneqtv",
-    "lambda": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:la-marzocco-dashboard-log-api",
-    "logs": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/apigateway/la-marzocco-dashboard-log-api",
-    "dynamodb": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/la-marzocco-dashboard-log",
-    "events": f"arn:aws:events:{REGION}:{ACCOUNT}:rule/la-marzocco-dashboard-schedule",
-    "sns": f"arn:aws:sns:{REGION}:{ACCOUNT}:la-marzocco-dashboard-alerts",
-    "cloudwatch": f"arn:aws:cloudwatch:{REGION}:{ACCOUNT}:alarm:la-marzocco-dashboard-log-api-5xx",
-    "secretsmanager": f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:la-marzocco-dashboard-origin-verify-AbCdEf",
-    "apigateway": f"arn:aws:apigateway:{REGION}::/apis/abc123/stages",
-    "cloudfront": f"arn:aws:cloudfront::{ACCOUNT}:distribution/E1CKKDNSRS9CLJ",
-    "iam": f"arn:aws:iam::{ACCOUNT}:role/la-marzocco-dashboard-lambda-role",
-    "route53": "arn:aws:route53:::hostedzone/ZQ8T2XWSALP2Q",
-}
+
+def discover():
+    """Account, deploy role and one representative ARN per service, read from
+    the live stack rather than written down here."""
+    account = aws("sts", "get-caller-identity", "--query", "Account")
+    if not account:
+        sys.exit("could not determine the account; check credentials")
+    role = (f"arn:aws:iam::{account}:role/{PIPELINE_STACK}-cloudformation-role")
+
+    physical = {}
+    rows = aws("cloudformation", "describe-stack-resources",
+               "--stack-name", APP_STACK,
+               "--query", "StackResources[].[ResourceType,PhysicalResourceId]")
+    for rtype, pid in rows or []:
+        physical.setdefault(rtype, pid)
+
+    def pid(rtype, default=None):
+        return physical.get(rtype, default)
+
+    bucket = pid("AWS::S3::Bucket", "example-bucket")
+    table = pid("AWS::DynamoDB::Table", "example-table")
+    dist = pid("AWS::CloudFront::Distribution", "EXAMPLEDIST")
+    oac = pid("AWS::CloudFront::OriginAccessControl", "EXAMPLEOAC")
+    rule = pid("AWS::Events::Rule", "example-rule")
+    topic = pid("AWS::SNS::Topic", f"arn:aws:sns:{REGION}:{account}:example")
+    alarm = pid("AWS::CloudWatch::Alarm", "example-alarm")
+    secret = pid("AWS::SecretsManager::Secret",
+                 f"arn:aws:secretsmanager:{REGION}:{account}:secret:example-AbCdEf")
+    fn = pid("AWS::Lambda::Function", "example-function")
+    group = pid("AWS::Logs::LogGroup", "/aws/lambda/example")
+    role_sample = pid("AWS::IAM::Role", "example-role")
+    zone = aws("route53", "list-hosted-zones", "--query",
+               "HostedZones[0].Id") or "/hostedzone/EXAMPLEZONE"
+
+    samples = {
+        "s3": f"arn:aws:s3:::{bucket}",
+        "lambda": f"arn:aws:lambda:{REGION}:{account}:function:{fn}",
+        "logs": f"arn:aws:logs:{REGION}:{account}:log-group:{group}",
+        "dynamodb": f"arn:aws:dynamodb:{REGION}:{account}:table/{table}",
+        "events": f"arn:aws:events:{REGION}:{account}:rule/{rule}",
+        "sns": topic if str(topic).startswith("arn:") else f"arn:aws:sns:{REGION}:{account}:{topic}",
+        "cloudwatch": f"arn:aws:cloudwatch:{REGION}:{account}:alarm:{alarm}",
+        "secretsmanager": secret if str(secret).startswith("arn:")
+                          else f"arn:aws:secretsmanager:{REGION}:{account}:secret:{secret}",
+        "apigateway": f"arn:aws:apigateway:{REGION}::/apis/example/stages",
+        "cloudfront": f"arn:aws:cloudfront::{account}:distribution/{dist}",
+        "iam": f"arn:aws:iam::{account}:role/{role_sample}",
+        "route53": f"arn:aws:route53:::hostedzone/{str(zone).rsplit('/', 1)[-1]}",
+        "_oac": f"arn:aws:cloudfront::{account}:origin-access-control/{oac}",
+        "_account": account,
+    }
+    return role, samples
+
 
 # Services the stack genuinely never uses; their appearance in a schema is an
 # optional feature of that resource type, not a requirement here.
@@ -94,7 +139,7 @@ def required_permissions(type_name):
 # simulated that way; and several services have more than one resource type, so
 # one sample ARN per service produces false denials. Both were noise in the
 # first run, and noise is what makes a check get ignored.
-def sample_for(perm):
+def sample_for(perm, SAMPLE, ACCOUNT):
     service, action = perm.split(":", 1)
     # Only CloudFront's creates define no resource type, so only they are
     # granted - and must be simulated - on '*'. S3, SNS and Secrets Manager
@@ -104,9 +149,9 @@ def sample_for(perm):
         return "*"
     if service == "cloudfront":
         if "OriginAccessControl" in action:
-            return f"arn:aws:cloudfront::{ACCOUNT}:origin-access-control/E3J1J7LIQYBAGD"
+            return SAMPLE["_oac"]
         if "OriginRequestPolicy" in action:
-            return f"arn:aws:cloudfront::{ACCOUNT}:origin-request-policy/abc123"
+            return f"arn:aws:cloudfront::{ACCOUNT}:origin-request-policy/example"
         if "ConnectionGroup" in action or "VpcOrigin" in action:
             return None  # features this stack does not use
     return SAMPLE.get(service)
@@ -194,6 +239,8 @@ CONDITIONAL = {
 
 def main():
     template = sys.argv[1]
+    ROLE, SAMPLE = discover()
+    ACCOUNT = SAMPLE["_account"]
     wanted = set()
     for t in types_in_template(template):
         wanted |= required_permissions(t)
@@ -203,7 +250,7 @@ def main():
         service = perm.split(":")[0].lower()
         if service in IRRELEVANT:
             continue
-        arn = sample_for(perm)
+        arn = sample_for(perm, SAMPLE, ACCOUNT)
         if not arn:
             continue
         checked += 1
