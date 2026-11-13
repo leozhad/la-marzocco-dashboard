@@ -48,22 +48,37 @@ class FakeTable:
         return {"Item": item} if item else {}
 
 
-def load_module(origin=ORIGIN):
+ORIGIN_SECRET_NAME = "o"
+
+
+def load_module(origin=ORIGIN, origin_secret_raises=False):
     """Import log_api with boto3 replaced by stubs."""
     table = FakeTable()
     fake_resource = mock.Mock()
     fake_resource.Table.return_value = table
     fake_secrets = mock.Mock()
-    fake_secrets.get_secret_value.side_effect = lambda SecretId: {  # noqa: N803
-        "SecretString": json.dumps({"token": BRIDGE_TOKEN if SecretId == "b" else TOKEN})
-    }
+
+    def _get_secret_value(SecretId):  # noqa: N803
+        if SecretId == ORIGIN_SECRET_NAME:
+            if origin_secret_raises:
+                raise RuntimeError("secrets manager is unavailable")
+            # The real secret holds the value on its own, not wrapped in the
+            # JSON envelope the tokens use.
+            return {"SecretString": origin}
+        return {"SecretString": json.dumps(
+            {"token": BRIDGE_TOKEN if SecretId == "b" else TOKEN})}
+
+    fake_secrets.get_secret_value.side_effect = _get_secret_value
     fake_boto3 = mock.Mock()
     fake_boto3.resource.return_value = fake_resource
     fake_boto3.client.return_value = fake_secrets
 
+    # An empty name is what the template renders while the grinder feature flag
+    # is off, so it has to behave like an unconfigured deploy: refuse.
+    env = {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s", "BRIDGE_TOKEN_SECRET_NAME": "b",
+           "ORIGIN_VERIFY_SECRET_NAME": ORIGIN_SECRET_NAME if origin else ""}
     with mock.patch.dict(sys.modules, {"boto3": fake_boto3}), \
-         mock.patch.dict(os.environ, {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s", "BRIDGE_TOKEN_SECRET_NAME": "b",
-                                      "ORIGIN_VERIFY": origin}):
+         mock.patch.dict(os.environ, env):
         sys.modules.pop("log_api", None)
         module = importlib.import_module("log_api")
     return module, table
@@ -400,10 +415,37 @@ class OriginTests(unittest.TestCase):
         self.assertEqual(api.handler(request("GET", origin="guess"))["statusCode"], 403)
 
     def test_unconfigured_origin_value_fails_closed(self):
-        # If the deploy ever leaves ORIGIN_VERIFY empty, nothing is served.
+        # The template renders an empty secret name while the grinder feature
+        # flag is off, so nothing is served in that state.
         api, _ = load_module(origin="")
         self.assertEqual(api.handler(request("GET", origin=""))["statusCode"], 403)
         self.assertEqual(api.handler(request("GET"))["statusCode"], 403)
+
+    def test_unreadable_origin_secret_fails_closed(self):
+        # The value moved out of an environment variable and into Secrets
+        # Manager, which introduces a way for the lookup to fail. This gate is
+        # what keeps the execute-api URL from being callable directly, so it
+        # must refuse rather than open when the secret cannot be read.
+        api, table = load_module(origin_secret_raises=True)
+        self.assertEqual(api.handler(request("GET"))["statusCode"], 403)
+        self.assertEqual(
+            api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}}))["statusCode"],
+            403)
+        self.assertEqual(table.items, {})
+
+    def test_the_module_reads_a_secret_name_not_a_value(self):
+        # The point of the change: this function is handed the name of a secret,
+        # never the value. Asserted against the imported module rather than
+        # os.environ, because load_module's patch.dict has already been undone
+        # by the time a test body runs - checking os.environ here would pass no
+        # matter what the module did.
+        api, _ = load_module()
+        self.assertEqual(ORIGIN_SECRET_NAME, api.ORIGIN_VERIFY_SECRET_NAME)
+        self.assertFalse(
+            hasattr(api, "ORIGIN_VERIFY"),
+            "log_api still reads the origin value from an environment "
+            "variable. Lambda decrypts those at init under the execution role, "
+            "so the permissions boundary cannot protect anything kept there.")
 
     def test_refusal_is_as_opaque_as_a_bad_token(self):
         api, _ = load_module()
