@@ -62,8 +62,29 @@ response.json
 .aws/
 
 # Machine data and test files
-machine_data.json
+# The trailing * matters: a timestamp-suffixed copy such as
+# machine_data.json-20251031T025413Z.json slipped past the bare name and was
+# committed by accident, publishing the machine serial and the home SSID.
+machine_data.json*
 test_*.py
 
 # CloudFormation parameters (may contain sensitive info)
+#
+# NOTE: cloudformation/parameters.json is deliberately NOT listed here. It is
+# already a tracked file (holding placeholders), and .gitignore has no effect
+# on tracked files - a rule for it would read as protection while changing
+# nothing. deploy.sh overwrites that same tracked path with the real La
+# Marzocco credentials, so the fix has to be in deploy.sh (write to a mktemp
+# path outside the tree, mode 600, removed on an EXIT trap), not here.
 cloudformation/parameters-*.json
+
+# Timestamp-suffixed snapshots left behind by backup and sync tooling. These
+# are copies of real config (.env, parameters, templates) under names no
+# content-specific rule matches, so they are excluded by shape instead.
+*-20[0-9][0-9][01][0-9][0-3][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z*
+
+# Generated and tool-local artifacts
+.env-*
+.playwright-cli/
+lambda_backup.zip
+*.zip
