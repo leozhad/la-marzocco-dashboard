@@ -33,6 +33,7 @@ from __future__ import annotations
 import datetime as dt
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -41,14 +42,24 @@ from decimal import Decimal
 
 import boto3
 
+# Matches the sibling modules. The only thing logged here is that a lookup
+# failed, never a token, a secret, or a request body.
+logger = logging.getLogger(__name__)
+
 TABLE_NAME = os.environ["TABLE_NAME"]
 TOKEN_SECRET_NAME = os.environ["TOKEN_SECRET_NAME"]
 BRIDGE_TOKEN_SECRET_NAME = os.environ.get("BRIDGE_TOKEN_SECRET_NAME", "")
 # Shared value CloudFront adds as a custom origin header. Requests without it did not
 # come through the site's distribution -- someone calling the execute-api URL directly
-# -- and are refused before any token is examined. Empty means "refuse everything",
+# -- and are refused before any token is examined. Unset means "refuse everything",
 # so a misconfiguration fails closed rather than open.
-ORIGIN_VERIFY = os.environ.get("ORIGIN_VERIFY", "")
+#
+# The name of a secret, not the value. The value used to be passed in directly,
+# but Lambda decrypts environment variables at init under the execution role,
+# before any function code runs, so the permissions boundary cannot keep a
+# principal holding that role outside Lambda from reading them. It can keep that
+# principal out of Secrets Manager.
+ORIGIN_VERIFY_SECRET_NAME = os.environ.get("ORIGIN_VERIFY_SECRET_NAME", "")
 ORIGIN_HEADER = "x-origin-verify"
 
 # The owner client posts the whole bag list, so the payload grows with history. At one
@@ -114,9 +125,19 @@ def _json_default(value):
 def via_cloudfront(event: dict) -> bool:
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     supplied = headers.get(ORIGIN_HEADER, "")
-    if not ORIGIN_VERIFY or not supplied:
+    if not supplied:
         return False
-    return hmac.compare_digest(supplied, ORIGIN_VERIFY)
+    try:
+        expected = _secret(ORIGIN_VERIFY_SECRET_NAME)
+    except Exception:  # noqa: BLE001
+        # Unreadable is treated the same as unset: refuse. This is the gate that
+        # keeps the execute-api URL from being callable directly, so it must not
+        # open just because Secrets Manager is unavailable.
+        logger.warning("could not read the origin verify secret; refusing")
+        return False
+    if not expected:
+        return False
+    return hmac.compare_digest(supplied, expected)
 
 
 def who(event: dict) -> str | None:

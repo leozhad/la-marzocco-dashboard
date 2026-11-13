@@ -988,6 +988,10 @@ Resources:
                 Resource:
                   - !Ref EspressoLogToken
                   - !Ref EspressoBridgeToken
+                  - !If
+                    - GrinderEnabled
+                    - !Ref EspressoOriginVerifySecret
+                    - !Ref AWS::NoValue
 
   EspressoLogLogGroup:
     Type: AWS::Logs::LogGroup
@@ -1010,8 +1014,10 @@ Resources:
           TABLE_NAME: !Ref EspressoLogTable
           TOKEN_SECRET_NAME: !Ref EspressoLogToken
           BRIDGE_TOKEN_SECRET_NAME: !Ref EspressoBridgeToken
-          # Empty while the feature is off, so the function refuses every request.
-          ORIGIN_VERIFY: !If [GrinderEnabled, !GetAtt OriginVerify.Value, '']
+          # The name of the secret holding the value, not the value. Empty while
+          # the feature is off, and the function refuses every request when it
+          # cannot read a value, so both states fail closed.
+          ORIGIN_VERIFY_SECRET_NAME: !If [GrinderEnabled, !Ref EspressoOriginVerifySecret, '']
       Code:
         ZipFile: |
           def handler(event, context):
@@ -1051,6 +1057,26 @@ Resources:
     Condition: GrinderEnabled
     Properties:
       ServiceToken: !GetAtt OriginVerifyFunction.Arn
+
+  # The origin-verify value, kept where the boundary can protect it. An
+  # environment variable cannot be: Lambda decrypts those at init under the
+  # execution role, so anything holding that role outside a Lambda could read
+  # it. Secrets Manager can, because the boundary denies GetSecretValue unless
+  # the caller is Lambda function code.
+  #
+  # CloudFront still needs the plaintext in its origin header, so the value is
+  # generated once by the custom resource and used in both places; they cannot
+  # drift because both read the same attribute.
+  EspressoOriginVerifySecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: GrinderEnabled
+    Properties:
+      Name: !Sub '${ProjectName}-origin-verify'
+      Description: Value CloudFront sends to the log API to prove a request came through it
+      SecretString: !GetAtt OriginVerify.Value
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
 
   EspressoLogApi:
     Type: AWS::ApiGatewayV2::Api
