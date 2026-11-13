@@ -8,6 +8,7 @@ boto3 is stubbed before import so these run without AWS credentials or network.
 """
 import importlib
 import json
+import logging
 import os
 import sys
 import time
@@ -469,6 +470,18 @@ class OriginTests(unittest.TestCase):
         r = api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}}))
         self.assertEqual(r["statusCode"], 200)
         self.assertTrue(table.items)
+
+    def test_the_logger_actually_emits_info_in_production(self):
+        # assertLogs forces the level, so every other logging test here would
+        # pass even if INFO records were discarded at runtime. Lambda leaves the
+        # root logger at WARNING, so the module logger has to set its own level
+        # or the accepted-write audit line never appears. This asserts the
+        # level itself rather than going through assertLogs.
+        api, _ = load_module()
+        self.assertTrue(
+            api.logger.isEnabledFor(logging.INFO),
+            "log_api's logger drops INFO, so successful mutations would not be "
+            "audited in production even though the assertLogs tests pass")
 
     def test_every_decision_path_is_logged(self):
         # This is the only mutating endpoint on the site, and it used to record

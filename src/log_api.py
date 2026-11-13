@@ -43,8 +43,15 @@ from decimal import Decimal
 import boto3
 
 # Matches the sibling modules. The only thing logged here is that a lookup
-# failed, never a token, a secret, or a request body.
+# failed or a decision was taken, never a token, a secret, or a request body.
+#
+# setLevel is load bearing: Lambda leaves the root logger at WARNING, so an
+# INFO record from a module logger that only inherits is discarded. The
+# accepted-write audit line is INFO, so without this the successful-mutation
+# half of the audit trail silently never appears - and a test using
+# assertLogs(level="INFO") would still pass, because that forces the level.
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 TABLE_NAME = os.environ["TABLE_NAME"]
 TOKEN_SECRET_NAME = os.environ["TOKEN_SECRET_NAME"]
