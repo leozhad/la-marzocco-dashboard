@@ -39,27 +39,25 @@ else
     exit 1
 fi
 
-# Check if GitHub token is provided
-if [ -z "$GITHUB_TOKEN" ]; then
-    echo -e "${RED}❌ Error: GITHUB_TOKEN not found in .env file${NC}"
-    echo -e "${YELLOW}Please add your GitHub personal access token to .env:${NC}"
-    echo "GITHUB_TOKEN=your_github_token_here"
-    exit 1
-fi
-
 echo -e "${BLUE}Configuration:${NC}"
 echo "  AWS Region: $REGION"
 echo "  Stack Name: $STACK_NAME"
 echo "  Domain: $DOMAIN_NAME"
 echo "  GitHub Repo: leozhad/la-marzocco-dashboard"
 
-# Create temporary parameters file with actual values
-TEMP_PARAMS=$(mktemp)
-cat cloudformation/pipeline-parameters.json | \
-    sed "s/REPLACE_WITH_YOUR_GITHUB_TOKEN/$GITHUB_TOKEN/g" | \
-    sed "s/REPLACE_WITH_USERNAME/$LAMARZOCCO_USERNAME/g" | \
-    sed "s/REPLACE_WITH_PASSWORD/$LAMARZOCCO_PASSWORD/g" > "$TEMP_PARAMS"
-
+# No parameters file is generated. This script used to pipe
+# pipeline-parameters.json through three seds that substituted a GitHub PAT and
+# the La Marzocco username and password into it. Every one of those values sat
+# in the sed process's argv, where any local user could read it out of ps, and
+# any '/', '&' or newline in a token would have corrupted the substitution into
+# a parameters file that deployed something other than what was written.
+#
+# None of it was still doing anything: the template takes no token or credential
+# parameter, the stack authenticates to GitHub through the CodeStar connection it
+# creates, the La Marzocco credentials live in the secret the stack owns, and the
+# REPLACE_WITH_* placeholders the seds looked for appear nowhere outside those
+# sed patterns. So the whole pipeline is gone rather than hardened, which also
+# removes the temporary file it needed and any question of cleaning it up.
 echo -e "${YELLOW}Step 1: Checking if pipeline stack exists...${NC}"
 
 # Check if stack exists
@@ -68,7 +66,7 @@ if aws cloudformation describe-stacks --stack-name "$STACK_NAME" --profile "$PRO
     aws cloudformation update-stack \
         --stack-name "$STACK_NAME" \
         --template-body file://cloudformation/pipeline.yaml \
-        --parameters file://"$TEMP_PARAMS" \
+        --parameters file://cloudformation/pipeline-parameters.json \
         --capabilities CAPABILITY_NAMED_IAM \
         --profile "$PROFILE" \
         --region "$REGION"
@@ -83,7 +81,7 @@ else
     aws cloudformation create-stack \
         --stack-name "$STACK_NAME" \
         --template-body file://cloudformation/pipeline.yaml \
-        --parameters file://"$TEMP_PARAMS" \
+        --parameters file://cloudformation/pipeline-parameters.json \
         --capabilities CAPABILITY_NAMED_IAM \
         --profile "$PROFILE" \
         --region "$REGION"
@@ -94,9 +92,6 @@ else
         --profile "$PROFILE" \
         --region "$REGION"
 fi
-
-# Clean up temporary file
-rm "$TEMP_PARAMS"
 
 echo -e "${GREEN}✅ Pipeline deployment completed successfully!${NC}"
 
