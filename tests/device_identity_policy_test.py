@@ -317,3 +317,44 @@ class RolesAnywhereResourcesCarryTheTagTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NoStaleSecretGrantsTest(unittest.TestCase):
+    """The deploy role must not be able to read a GitHub token.
+
+    The pipeline authenticates to GitHub with a CodeStar connection. It used to
+    use a personal access token, and the grant to read that token outlived the
+    token's use by about fourteen months - the secret's last access was long
+    before the connection replaced it.
+
+    That grant was the short end of a long escalation: a PAT with repository
+    write access, readable by the role that deploys this account, means anyone
+    who can make this role read a secret can push to the repository this
+    pipeline deploys from, and the pipeline deploys whatever it finds there.
+    """
+
+    def test_no_policy_grants_read_on_a_github_token_secret(self):
+        template = _load(PIPELINE)
+        for name, resource in template.get('Resources', {}).items():
+            if resource.get('Type') != 'AWS::IAM::ManagedPolicy':
+                continue
+            document = resource['Properties']['PolicyDocument']
+            for statement in document['Statement']:
+                if statement.get('Effect') != 'Allow':
+                    continue
+                actions = [a.lower() for a in _as_list(statement.get('Action'))]
+                if not any('secretsmanager' in a for a in actions):
+                    continue
+                for entry in _as_list(statement.get('Resource')):
+                    self.assertNotIn(
+                        'github-token', _text(entry),
+                        '%s/%s grants read on a GitHub token secret'
+                        % (name, statement.get('Sid')))
+
+    def test_the_source_action_uses_a_connection_not_a_token(self):
+        """If this ever changes back, the grant above becomes necessary again -
+        and the test above would then be wrong rather than the template."""
+        with open(PIPELINE) as handle:
+            body = handle.read()
+        self.assertIn('CodeStarSourceConnection', body)
+        self.assertNotIn('OAuthToken', body)

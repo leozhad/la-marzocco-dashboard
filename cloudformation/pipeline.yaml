@@ -623,14 +623,23 @@ Resources:
               - secretsmanager:UntagResource
             Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:la-marzocco-dashboard-*'
 
-          # Read-only on the two secrets the template is handed, unchanged from
-          # before: the La Marzocco credentials and the GitHub token.
+          # Read-only on the one secret the template is handed: the La Marzocco
+          # credentials the collector uses.
+          #
+          # la-marzocco-github-token used to be here too, from when the pipeline
+          # authenticated to GitHub with a personal access token. It does not any
+          # more - SourceAction uses the CodeStarSourceConnection above - and this
+          # grant was the only remaining reference to that secret anywhere in the
+          # repository. A standing grant to read a GitHub PAT with repository
+          # write access, held by the role that deploys this account, is the
+          # short end of a long escalation: anyone who can make this role read a
+          # secret could push to the repository that this pipeline deploys from.
+          # Nothing used it, so nothing breaks by removing it.
           - Sid: ReadSharedSecrets
             Effect: Allow
             Action: secretsmanager:GetSecretValue
             Resource:
               - !Ref LaMarzoccoCredentials
-              - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:la-marzocco-github-token-*'
 
   # What serves the site: the CDN, the functions behind it, their logs and
   # schedules, the write API, and the alarms that report on them.
