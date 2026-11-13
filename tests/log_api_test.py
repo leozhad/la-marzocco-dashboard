@@ -276,7 +276,8 @@ class BagTests(unittest.TestCase):
         self.api.handler(request("POST", {"targets": {"ratio": 2.1, "time_s": 29}}))
         body = json.loads(self.api.handler(request("GET"))["body"])
         self.assertEqual(body["bags"][0]["name"], "Sey Ethiopia")
-        self.assertEqual(body["targets"], {"ratio": 2.1, "time_s": 29.0})
+        self.assertEqual(body["targets"], {"ratio": 2.1, "time_s": 29.0,
+                                           "time_min_s": 29.0, "time_max_s": 29.0})
 
     def test_responses_are_not_cacheable(self):
         r = self.post([{"name": "x"}])
@@ -306,7 +307,8 @@ class FloatTests(unittest.TestCase):
     def test_get_returns_plain_numbers(self):
         self.api.handler(request("POST", {"targets": {"ratio": 2.15, "time_s": 28.5}}))
         body = json.loads(self.api.handler(request("GET"))["body"])
-        self.assertEqual(body["targets"], {"ratio": 2.15, "time_s": 28.5})
+        self.assertEqual(body["targets"], {"ratio": 2.15, "time_s": 28.5,
+                                           "time_min_s": 28.5, "time_max_s": 28.5})
 
 
 class ScopeTests(unittest.TestCase):
@@ -591,3 +593,154 @@ class RetiredBridgeTokenTest(unittest.TestCase):
         self.assertEqual(self.api.SCOPES[self.api.BRIDGE], {"grinds", "status"})
         self.assertNotIn("bags", self.api.SCOPES[self.api.BRIDGE])
         self.assertNotIn("targets", self.api.SCOPES[self.api.BRIDGE])
+
+
+class TargetWindowContractTest(unittest.TestCase):
+    """Targets accept a time window, and still accept what came before it.
+
+    The window is the shape dialling in has: anywhere between the bounds is
+    right. The single time_s stays accepted so a request written against the
+    old contract is not silently rejected, and the ratio stays accepted because
+    it is still the fallback for a yield when the scale has never been seen.
+    """
+
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def test_a_window_is_stored_with_its_midpoint(self):
+        out = self.api.clean_targets({"time_min_s": 30, "time_max_s": 36})
+        self.assertEqual(out["time_min_s"], 30.0)
+        self.assertEqual(out["time_max_s"], 36.0)
+        self.assertEqual(out["time_s"], 33.0,
+                         "time_s should track the middle of the window")
+
+    def test_the_old_single_time_still_works(self):
+        out = self.api.clean_targets({"ratio": 2.0, "time_s": 36})
+        self.assertEqual(out["time_s"], 36.0)
+        self.assertEqual((out["time_min_s"], out["time_max_s"]), (36.0, 36.0),
+                         "a point target is a window of zero width")
+
+    def test_an_explicit_window_wins_over_a_legacy_time(self):
+        out = self.api.clean_targets({"time_s": 28, "time_min_s": 30,
+                                      "time_max_s": 36})
+        self.assertEqual((out["time_min_s"], out["time_max_s"]), (30.0, 36.0))
+        self.assertEqual(out["time_s"], 33.0)
+
+    def test_the_bounds_must_be_set_together(self):
+        for half in ({"time_min_s": 30}, {"time_max_s": 36}):
+            with self.assertRaises(ValueError) as caught:
+                self.api.clean_targets(half)
+            self.assertIn("together", str(caught.exception))
+
+    def test_bounds_the_wrong_way_round_are_refused_not_swapped(self):
+        """A person can still be told; the advisor cannot, so it copes instead."""
+        with self.assertRaises(ValueError) as caught:
+            self.api.clean_targets({"time_min_s": 36, "time_max_s": 30})
+        self.assertIn("greater", str(caught.exception))
+
+    def test_a_ratio_alone_is_accepted(self):
+        out = self.api.clean_targets({"ratio": 2.5})
+        self.assertEqual(out, {"ratio": 2.5})
+
+    def test_an_empty_object_is_refused_rather_than_a_silent_no_op(self):
+        for empty in ({}, {"ratio": None}):
+            with self.assertRaises(ValueError):
+                self.api.clean_targets(empty)
+
+    def test_out_of_range_bounds_are_refused(self):
+        for bad in ({"time_min_s": 1, "time_max_s": 36},
+                    {"time_min_s": 30, "time_max_s": 500}):
+            with self.assertRaises(ValueError):
+                self.api.clean_targets(bad)
+
+    def test_unknown_fields_inside_targets_are_dropped_not_refused(self):
+        """This records the contract rather than endorsing it.
+
+        The module's stated policy is that unknown top-level fields are rejected
+        while unknown fields inside a record are dropped, and targets is a
+        record. The consequence is worth knowing: a typo in a hand-entered
+        target - time_mins_s for time_min_s - is accepted and ignored, so the
+        owner believes they set something they did not. That is a fair trade for
+        bulk device data, which is what the policy was written for, and a poorer
+        one for two numbers typed into a form. Changing it is a contract change
+        for every record type, so it is left alone and written down here.
+        """
+        out = self.api.clean_targets({"time_min_s": 30, "time_max_s": 36,
+                                      "time_perfect_s": 33})
+        self.assertEqual(out["time_min_s"], 30.0)
+        self.assertNotIn("time_perfect_s", out)
+
+    def test_a_window_round_trips_through_the_handler(self):
+        r = self.api.handler(request("POST", {"targets": {"time_min_s": 30,
+                                                          "time_max_s": 36}}))
+        self.assertEqual(r["statusCode"], 200, r.get("body"))
+        stored = json.loads(r["body"])["targets"]
+        self.assertEqual((stored["time_min_s"], stored["time_max_s"]), (30.0, 36.0))
+
+    def test_the_bridge_still_cannot_set_targets(self):
+        """Widening the contract must not widen who may use it."""
+        r = self.api.handler(device_request("POST", {"targets": {"time_min_s": 30,
+                                                                 "time_max_s": 36}}))
+        self.assertEqual(r["statusCode"], 403)
+
+
+class TargetMergeTest(unittest.TestCase):
+    """A partial target save must merge, not replace.
+
+    Every field became optional when the time window arrived, and the page posts
+    only the two bounds - so a full-item put deleted the stored ratio on every
+    save, and the advisor fell back to a hard-coded 2.0 the owner never chose.
+    That is the same class of bug as the 28 second default it was meant to
+    replace: arithmetic against a number nobody picked.
+    """
+
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def _save(self, targets):
+        r = self.api.handler(request("POST", {"targets": targets}))
+        self.assertEqual(r["statusCode"], 200, r.get("body"))
+        return json.loads(r["body"])["targets"]
+
+    def test_saving_a_window_keeps_a_previously_stored_ratio(self):
+        self._save({"ratio": 2.4, "time_s": 30})
+        after = self._save({"time_min_s": 30, "time_max_s": 36})
+        self.assertEqual(after["ratio"], 2.4, "the stored ratio was deleted")
+        self.assertEqual((after["time_min_s"], after["time_max_s"]), (30.0, 36.0))
+
+    def test_saving_a_ratio_keeps_a_previously_stored_window(self):
+        self._save({"time_min_s": 30, "time_max_s": 36})
+        after = self._save({"ratio": 2.4})
+        self.assertEqual((after["time_min_s"], after["time_max_s"]), (30.0, 36.0))
+        self.assertEqual(after["ratio"], 2.4)
+
+    def test_a_supplied_field_overwrites_the_stored_one(self):
+        self._save({"ratio": 2.4, "time_min_s": 30, "time_max_s": 36})
+        after = self._save({"time_min_s": 28, "time_max_s": 34})
+        self.assertEqual((after["time_min_s"], after["time_max_s"]), (28.0, 34.0))
+        self.assertEqual(after["ratio"], 2.4)
+
+    def test_a_get_shows_the_window_it_just_saved(self):
+        self._save({"time_min_s": 30, "time_max_s": 36})
+        body = json.loads(self.api.handler(request("GET"))["body"])
+        self.assertEqual((body["targets"]["time_min_s"],
+                          body["targets"]["time_max_s"]), (30.0, 36.0))
+
+    def test_the_merge_does_not_carry_housekeeping_attributes_back(self):
+        """A blanket merge would also carry pk, sk and updated_utc."""
+        self._save({"ratio": 2.4, "time_min_s": 30, "time_max_s": 36})
+        after = self._save({"time_min_s": 31, "time_max_s": 35})
+        for junk in ("pk", "sk", "updated_utc"):
+            self.assertNotIn(junk, after)
+
+    def test_every_target_field_survives_a_save_that_omits_it(self):
+        """Stated over TARGET_FIELDS so a new field cannot be forgotten here."""
+        self._save({"ratio": 2.4, "time_min_s": 30, "time_max_s": 36})
+        before = json.loads(self.api.handler(request("GET"))["body"])["targets"]
+        after = self._save({"ratio": 2.5})
+        for field in self.api.TARGET_FIELDS:
+            if field == "ratio":
+                continue
+            if field in before:
+                self.assertIn(field, after, "%s was dropped by a partial save" % field)
+                self.assertEqual(after[field], before[field])

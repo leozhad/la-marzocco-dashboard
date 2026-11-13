@@ -270,12 +270,63 @@ def clean_bag(raw: dict) -> dict:
     return {k: v for k, v in bag.items() if v is not None}
 
 
+# Every field a targets item may hold. Named once so the cleaner, the merge in
+# write() and the reader in read_owner_state cannot drift apart - a field missing
+# from this list is silently dropped on the next save.
+TARGET_FIELDS = ("ratio", "time_s", "time_min_s", "time_max_s")
+
+
 def clean_targets(raw: dict) -> dict:
+    """The dial-in targets: a time window, and a ratio that is now a fallback.
+
+    The window is the shape dialling in actually has - anywhere between the two
+    bounds is right - so time_min_s and time_max_s are what the owner sets.
+
+    Both the old single time_s and the ratio stay accepted, and for different
+    reasons. time_s is accepted so a request written against the previous
+    contract is not silently rejected, and is stored as a window of zero width,
+    which means exactly what it used to. The ratio is accepted because it is
+    still the fallback for working out a yield when the scale has never been
+    seen; when the scale is reporting, the yield comes from its dose setting and
+    the ratio is derived for display instead.
+
+    Every field is optional individually, but the object may not be empty: a
+    request that sets nothing is a mistake worth reporting rather than a
+    successful no-op.
+    """
     if not isinstance(raw, dict):
         raise ValueError("targets must be an object")
-    ratio = _number(raw, "ratio", 0.5, 6, optional=False)
-    time_s = _number(raw, "time_s", 5, 120, optional=False)
-    return {"ratio": round(ratio, 3), "time_s": round(time_s, 1)}
+
+    ratio = _number(raw, "ratio", 0.5, 6)
+    time_s = _number(raw, "time_s", 5, 120)
+    time_min_s = _number(raw, "time_min_s", 5, 120)
+    time_max_s = _number(raw, "time_max_s", 5, 120)
+
+    if time_s is not None and (time_min_s is None and time_max_s is None):
+        # The legacy single target: a window with no width.
+        time_min_s = time_max_s = time_s
+
+    if (time_min_s is None) != (time_max_s is None):
+        raise ValueError("time_min_s and time_max_s must be set together")
+
+    cleaned: dict = {}
+    if ratio is not None:
+        cleaned["ratio"] = round(ratio, 3)
+    if time_min_s is not None and time_max_s is not None:
+        if time_min_s > time_max_s:
+            # Refused rather than silently swapped. Unlike the advisor, which has
+            # to cope with whatever it is handed, this is the point where a person
+            # can still be told they got it the wrong way round.
+            raise ValueError("time_min_s must not be greater than time_max_s")
+        cleaned["time_min_s"] = round(time_min_s, 1)
+        cleaned["time_max_s"] = round(time_max_s, 1)
+        # Kept in step so anything still reading time_s sees the middle of the
+        # window rather than a stale number from before it was widened.
+        cleaned["time_s"] = round((time_min_s + time_max_s) / 2, 1)
+    if not cleaned:
+        raise ValueError(
+            "targets must set a ratio, a time_s, or time_min_s and time_max_s")
+    return cleaned
 
 
 def clean_grind(raw: dict) -> dict:
@@ -381,9 +432,28 @@ def write(kind: str, cleaned) -> dict:
                                         "updated_utc": now}))
         return {"bags": cleaned}
     if kind == "targets":
-        _table.put_item(Item=to_dynamo({"pk": PK, "sk": "targets", **cleaned,
+        # Merged over what is stored, not written over it.
+        #
+        # Every field became optional when the time window arrived, and the page
+        # now posts only the two bounds - so a full-item put silently deleted the
+        # stored ratio on every single save. The advisor then fell back to a
+        # hard-coded 2.0 that the owner had never chosen, which is the same class
+        # of bug as the 28 second default: arithmetic against a number nobody
+        # picked. A partial update has to merge or it is a delete in disguise.
+        # Only the known target fields are carried forward, by name. A blanket
+        # merge would also carry pk, sk, updated_utc and anything else that ever
+        # landed on the item, and would hand DynamoDB's Decimals back to
+        # to_dynamo, which JSON-encodes and cannot serialise them.
+        stored = _table.get_item(Key={"pk": PK, "sk": "targets"}).get("Item") or {}
+        merged = {}
+        for field in TARGET_FIELDS:
+            if field in cleaned:
+                merged[field] = cleaned[field]
+            elif stored.get(field) is not None:
+                merged[field] = float(stored[field])
+        _table.put_item(Item=to_dynamo({"pk": PK, "sk": "targets", **merged,
                                         "updated_utc": now}))
-        return {"targets": cleaned}
+        return {"targets": merged}
     if kind == "grinds":
         for grind in cleaned:
             _table.put_item(Item=to_dynamo({"pk": PK, "sk": grind_key(grind), **grind}))
@@ -402,8 +472,11 @@ def read_owner_state() -> dict:
         out["bags"] = bags.get("bags", [])
     targets = _table.get_item(Key={"pk": PK, "sk": "targets"}).get("Item")
     if targets:
-        out["targets"] = {"ratio": float(targets.get("ratio", 2)),
-                          "time_s": float(targets.get("time_s", 28))}
+        # Whatever is actually stored, rather than a fixed pair of keys: the
+        # window was invisible to a GET while this returned only ratio and
+        # time_s, so the page could not show what it had just saved.
+        out["targets"] = {field: float(targets[field]) for field in TARGET_FIELDS
+                          if targets.get(field) is not None}
     return out
 
 

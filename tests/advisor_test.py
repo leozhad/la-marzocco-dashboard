@@ -334,3 +334,127 @@ class BagTests(unittest.TestCase):
                       " ".join(advisor.validate_bag({"name": "x", "status": "active"})))
         self.assertIn("status must be",
                       " ".join(advisor.validate_bag({"name": "x", "status": "drinking"})))
+
+class TimeWindowTests(unittest.TestCase):
+    """A time target is a window, because that is how dialling in works.
+
+    The owner aims for 36 g out of 18 g in, in 30 to 36 seconds, and adjusts the
+    grind until the shot lands in that range. A single target time nagged at
+    every shot that was not exactly on it, which is how you end up chasing
+    shot-to-shot noise; anywhere inside the window is simply correct.
+    """
+
+    # 36 g over 30-36 s is 1.000 to 1.200 g/s.
+    WINDOW = dict(target_yield_g=36.0, time_min_s=30.0, time_max_s=36.0)
+
+    def _at(self, flow, grind=0.058, t=33.0):
+        """Four shots at one setting, so the advisor has a clean read."""
+        return [sample(flow, grind, dose=18.0, t=t) for _ in range(4)]
+
+    def _at_with_history(self, flow, grind=0.058, t=33.0):
+        """The same, plus one shot at a different setting.
+
+        Sizing a correction needs a measured grinder response, and that needs the
+        setting to have varied. Without it the advisor correctly asks for a probe
+        move instead of guessing - so a test about the direction of a correction
+        has to supply the history that makes one possible.
+        """
+        # A finer setting with a lower flow: in this grinder's convention a
+        # larger grind_mm is coarser and faster, so the slope is positive.
+        # Getting this sign backwards hands the advisor an inverted grinder, and
+        # it then correctly recommends the opposite of what is wanted - which is
+        # what this fixture did on the first attempt.
+        history = [sample(flow * 0.75, grind - 0.004, dose=18.0, t=t)]
+        return history + self._at(flow, grind, t)
+
+    def test_a_shot_inside_the_window_needs_no_change(self):
+        # 36 g in 33 s is 1.09 g/s - squarely inside.
+        a = advise(self._at(36.0 / 33.0), **self.WINDOW)
+        self.assertEqual(a.status, "on_target")
+        self.assertEqual(a.delta_mm, 0.0)
+        self.assertEqual(a.suggested_mm, a.current_mm)
+
+    def test_both_edges_of_the_window_count_as_inside(self):
+        """Inclusive on purpose: 30 and 36 are values the owner named as fine."""
+        for t in (30.0, 36.0):
+            a = advise(self._at(36.0 / t), **self.WINDOW)
+            self.assertEqual(a.status, "on_target",
+                             "%.0f s should be inside the window" % t)
+
+    def test_a_shot_slower_than_the_window_asks_for_coarser(self):
+        # 36 g in 42 s is 0.857 g/s, below the 1.000 floor.
+        a = advise(self._at_with_history(36.0 / 42.0), **self.WINDOW)
+        self.assertEqual(a.status, "ok")
+        self.assertGreater(a.suggested_mm, a.current_mm, "coarser means a larger gap")
+
+    def test_a_shot_faster_than_the_window_asks_for_finer(self):
+        # 36 g in 24 s is 1.500 g/s, above the 1.200 ceiling.
+        a = advise(self._at_with_history(36.0 / 24.0), **self.WINDOW)
+        self.assertEqual(a.status, "ok")
+        self.assertLess(a.suggested_mm, a.current_mm)
+
+    def test_a_correction_aims_at_the_middle_not_an_edge(self):
+        """Aiming at an edge leaves the next shot's variation outside again."""
+        a = advise(self._at_with_history(36.0 / 42.0), **self.WINDOW)
+        self.assertAlmostEqual(a.target_time_s, 33.0)
+        self.assertAlmostEqual(a.target_flow, round(36.0 / 33.0, 3), places=3)
+
+    def test_the_window_is_reported_so_the_page_need_not_recompute_it(self):
+        a = advise(self._at(36.0 / 33.0), **self.WINDOW)
+        self.assertEqual((a.time_min_s, a.time_max_s), (30.0, 36.0))
+        self.assertEqual(a.target_yield_g, 36.0)
+
+    def test_the_detail_names_the_weight_as_well_as_the_clock(self):
+        """Time alone does not say a shot was right; the weight has to be there."""
+        a = advise(self._at(36.0 / 33.0), **self.WINDOW)
+        self.assertIn("33 s", a.detail)
+        self.assertIn("30-36 s", a.detail)
+        self.assertIn("36 g", a.detail)
+
+    def test_bounds_given_backwards_still_describe_the_same_window(self):
+        a = advise(self._at(36.0 / 33.0), target_yield_g=36.0,
+                   time_min_s=36.0, time_max_s=30.0)
+        self.assertEqual(a.status, "on_target")
+        self.assertEqual((a.time_min_s, a.time_max_s), (30.0, 36.0))
+
+
+class ScaleYieldTests(unittest.TestCase):
+    """The yield target comes from the scale, so the ratio stops being an input."""
+
+    def _at(self, flow, dose=18.0, t=33.0):
+        return [sample(flow, 0.058, dose=dose, t=t) for _ in range(4)]
+
+    def test_the_scale_setting_beats_the_ratio_fallback(self):
+        """Ratio 2.0 on an 18 g dose implies 36 g; the scale says 45. Scale wins."""
+        a = advise(self._at(45.0 / 33.0), target_ratio=2.0,
+                   target_yield_g=45.0, time_min_s=30.0, time_max_s=36.0)
+        self.assertEqual(a.target_yield_g, 45.0)
+        self.assertEqual(a.status, "on_target",
+                         "45 g in 33 s is on target when the scale asks for 45 g")
+
+    def test_the_same_shot_is_off_target_against_the_ratio_fallback(self):
+        """The two targets genuinely disagree, which is why the source matters."""
+        samples = [sample(45.0 / 33.0 * 0.75, 0.054, dose=18.0, t=33.0)]
+        samples += self._at(45.0 / 33.0)
+        a = advise(samples, target_ratio=2.0, time_min_s=30.0, time_max_s=36.0)
+        self.assertEqual(a.status, "ok")
+
+    def test_the_ratio_is_used_when_the_scale_has_never_been_seen(self):
+        a = advise(self._at(36.0 / 33.0), target_ratio=2.0,
+                   time_min_s=30.0, time_max_s=36.0)
+        self.assertEqual(a.target_yield_g, 36.0)
+        self.assertEqual(a.status, "on_target")
+
+    def test_a_nonsense_scale_reading_falls_back_rather_than_dividing_by_it(self):
+        for bad in (0.0, -5.0):
+            a = advise(self._at(36.0 / 33.0), target_ratio=2.0, target_yield_g=bad,
+                       time_min_s=30.0, time_max_s=36.0)
+            self.assertEqual(a.target_yield_g, 36.0,
+                             "a %r scale reading should fall back to the ratio" % bad)
+
+    def test_a_larger_dose_at_the_same_scale_setting_is_a_tighter_ratio(self):
+        """The derived ratio follows the grinder, which is the point of deriving it."""
+        a = advise(self._at(36.0 / 33.0, dose=20.0), target_yield_g=36.0,
+                   time_min_s=30.0, time_max_s=36.0)
+        self.assertEqual(a.target_yield_g, 36.0)
+        self.assertEqual(a.status, "on_target")

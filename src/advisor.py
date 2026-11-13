@@ -101,6 +101,15 @@ class Advice:
     target_flow: float | None = None
     observed_time_s: float | None = None
     target_time_s: float | None = None
+    # The time window, when one is in use. Separate from target_time_s, which
+    # stays the single number a correction aims at, so the page can show both
+    # "aiming at 33 s" and "30-36 s is fine" without recomputing either.
+    time_min_s: float | None = None
+    time_max_s: float | None = None
+    # What the shot should weigh. From the scale's own dose setting when known,
+    # so the page can say where the number came from rather than implying the
+    # dashboard chose it.
+    target_yield_g: float | None = None
     sensitivity: float | None = None
     shots_used: int = 0
     caveats: list[str] = field(default_factory=list)
@@ -190,12 +199,41 @@ def fit_sensitivity(samples: list[Sample]) -> tuple[float | None, int, str]:
     return slope, len(usable), f"fitted across {len(pairs)} grind settings"
 
 
+def _window_text(low: float, high: float) -> str:
+    """How a time target reads: a window when it is one, a number when it is not."""
+    if high > low:
+        return f"{low:.0f}-{high:.0f} s"
+    return f"{low:.0f} s"
+
+
 def advise(samples: list[Sample], target_ratio: float = 2.0,
            target_time_s: float = 28.0, *,
+           target_yield_g: float | None = None,
+           time_min_s: float | None = None,
+           time_max_s: float | None = None,
            deadband_mm: float = DEFAULT_DEADBAND_MM,
            max_step_mm: float = DEFAULT_MAX_STEP_MM,
            min_shots: int = DEFAULT_MIN_SHOTS) -> Advice:
-    """Recommend a grind change for the next shot."""
+    """Recommend a grind change for the next shot.
+
+    Two targets, from two different places:
+
+    * How much comes out. `target_yield_g` is the scale's own dose setting when
+      it is known - the number the machine actually stops the shot at - and the
+      ratio is then derived rather than chosen. `target_ratio` is the fallback
+      for when the scale has never been seen, since it is the only way left to
+      guess a yield from the dose.
+    * How long it should take. `time_min_s`..`time_max_s` is a window, because
+      that is how dialling in actually works: anywhere inside it is right, and
+      there is nothing to correct. A single `target_time_s` is kept as the
+      fallback and is treated as a window of zero width, which is the old
+      behaviour exactly.
+
+    The window matters more than it looks. With a point target, a shot two
+    seconds off reads as needing a correction, so the advice never settles and
+    every reading invites a change - which is how you chase noise down a hole.
+    With a window, a 33 second shot against 30-36 is simply correct.
+    """
     caveats: list[str] = []
     if not samples:
         return Advice("insufficient_data", "No matched shots yet",
@@ -208,8 +246,28 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
     if latest.confounded:
         caveats.append(f"Most recent shot excluded: {latest.confounded}.")
 
-    # Target flow implied by the ratio and the desired time, at the current dose.
-    target_flow = (latest.dose_g * target_ratio) / target_time_s
+    # The window, defaulting to the point target so the old call still means
+    # what it did. Tolerate the two bounds arriving the wrong way round rather
+    # than producing a window nothing can ever be inside.
+    low = time_min_s if time_min_s is not None else target_time_s
+    high = time_max_s if time_max_s is not None else target_time_s
+    if low > high:
+        low, high = high, low
+    # What a correction aims at: the middle of the window, not an edge. Aiming
+    # at an edge lands you on the boundary, where the next shot's ordinary
+    # variation puts you back outside it.
+    aim_time = (low + high) / 2
+
+    # How much should come out. The scale's setting when known - that is the
+    # weight the machine stops at, so it is the truth rather than an inference -
+    # and otherwise dose times the ratio.
+    if target_yield_g is not None and target_yield_g > 0:
+        target_yield = target_yield_g
+    else:
+        target_yield = latest.dose_g * target_ratio
+
+    # Target flow implied by that yield over the middle of the time window.
+    target_flow = target_yield / aim_time
 
     current_mm = latest.grind_mm
     at_setting = [s for s in in_bag
@@ -240,6 +298,34 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
             "bags, so the suggested move should still be about the right size."
         )
 
+    observed_yield = observed_flow * observed_time
+    slowest_ok_flow = target_yield / high
+    fastest_ok_flow = target_yield / low
+    in_window = slowest_ok_flow <= observed_flow <= fastest_ok_flow
+
+    # Checked before the sensitivity fit, not after, because a shot that is
+    # already right needs no grinder model at all. Asking for a deliberate probe
+    # move - "change the grind and pull three more" - when the shot is landing in
+    # the window is actively bad advice: it breaks something that works in order
+    # to learn a number only needed for fixing it.
+    if in_window:
+        detail = (
+            f"Flow is {observed_flow:.2f} g/s. That is {observed_yield:.1f} g in "
+            f"{observed_time:.0f} s, inside the {_window_text(low, high)} window "
+            f"for {target_yield:.0f} g, so there is nothing to change."
+        )
+        return Advice(
+            status="on_target",
+            headline=(f"Leave the grind at {current_mm:.3f} mm"
+                      if current_mm is not None else "Leave it where it is"),
+            detail=detail,
+            delta_mm=0.0, current_mm=current_mm, suggested_mm=current_mm,
+            observed_flow=round(observed_flow, 3), target_flow=round(target_flow, 3),
+            observed_time_s=round(observed_time, 1), target_time_s=aim_time,
+            time_min_s=low, time_max_s=high, target_yield_g=round(target_yield, 1),
+            shots_used=len(at_setting), caveats=caveats,
+        )
+
     slope, n_used, note = fit_sensitivity(samples)
 
     if slope is None:
@@ -255,7 +341,7 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
                 f"{step:.3f} mm, pull two or three shots, and a real estimate becomes "
                 f"possible. Flow is currently {observed_flow:.2f} g/s "
                 f"({observed_time:.0f} s) against a target of {target_flow:.2f} g/s "
-                f"({target_time_s:.0f} s)."
+                f"({_window_text(low, high)})."
             ),
             delta_mm=step,
             suggested_mm=None if current_mm is None else round(current_mm + step, 4),
@@ -263,7 +349,9 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
             observed_flow=round(observed_flow, 3),
             target_flow=round(target_flow, 3),
             observed_time_s=round(observed_time, 1),
-            target_time_s=target_time_s,
+            target_time_s=aim_time,
+            time_min_s=low, time_max_s=high,
+            target_yield_g=round(target_yield, 1),
             shots_used=len(at_setting),
             caveats=caveats,
         )
@@ -271,19 +359,40 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
     delta = (target_flow - observed_flow) / slope
     direction = "coarser" if delta > 0 else "finer"
 
+    # Inside the window there is nothing to correct, whatever the arithmetic says
+    # the implied change is: a 33 second shot against 30-36 is right, and moving
+    # the grind 0.004 mm "towards" the middle of a window it is already inside is
+    # noise presented as advice.
+    #
+    # Tested as a flow band rather than on the observed time, which is the
+    # correction that matters. Time alone does not say the shot was right: a
+    # 30.8 g shot in 28 s has exactly the right time and is 5 g short, and
+    # checking the clock would have called it on target. Flow is yield over
+    # time, so requiring the flow to fall between "the target weight at the slow
+    # end of the window" and "the target weight at the fast end" requires both
+    # the weight and the clock to be right together.
+    #
+    # When the scale is driving the yield this is close to equivalent, since the
+    # machine stops at the weight and only the time is free. It stops being
+    # equivalent exactly when the scale is not in control, which is when the
+    # looser check would start quietly passing bad shots.
+    # Out of the window, but by less than the grinder can usefully be moved.
     if abs(delta) < deadband_mm:
+        why = (f"The implied change is {delta:+.4f} mm, smaller than is worth "
+               f"acting on.")
         return Advice(
             status="on_target",
             headline=(f"Leave the grind at {current_mm:.3f} mm"
                       if current_mm is not None else "Leave it where it is"),
             detail=(
                 f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a "
-                f"target of {target_flow:.2f} g/s ({target_time_s:.0f} s). The implied "
-                f"change is {delta:+.4f} mm, smaller than is worth acting on."
+                f"target of {target_flow:.2f} g/s "
+                f"({_window_text(low, high)}). {why}"
             ),
             delta_mm=0.0, current_mm=current_mm, suggested_mm=current_mm,
             observed_flow=round(observed_flow, 3), target_flow=round(target_flow, 3),
-            observed_time_s=round(observed_time, 1), target_time_s=target_time_s,
+            observed_time_s=round(observed_time, 1), target_time_s=aim_time,
+            time_min_s=low, time_max_s=high, target_yield_g=round(target_yield, 1),
             sensitivity=round(slope, 3), shots_used=len(at_setting), caveats=caveats,
         )
 
@@ -314,7 +423,9 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
         observed_flow=round(observed_flow, 3),
         target_flow=round(target_flow, 3),
         observed_time_s=round(observed_time, 1),
-        target_time_s=target_time_s,
+        target_time_s=aim_time,
+        time_min_s=low, time_max_s=high,
+        target_yield_g=round(target_yield, 1),
         sensitivity=round(slope, 3),
         shots_used=len(at_setting),
         caveats=caveats,

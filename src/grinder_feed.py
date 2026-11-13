@@ -31,6 +31,18 @@ PK = "espresso"        # bags, targets, grinds, status: written by the API
 # Shot history gets its own partition key so IAM can confine the collector's writes to
 # it (dynamodb:LeadingKeys). The collector can then never overwrite bags or targets.
 SHOTS_PK = "shots"
+# Machine state the collector observes rather than the owner authoring: at present
+# the scale's dose setting, remembered so it survives the scale sleeping.
+#
+# Its own partition for the same reason shots have one. The collector's PutItem
+# is conditioned on dynamodb:LeadingKeys, and the first version of this cache
+# wrote to the espresso partition - which the collector is denied - so every
+# write failed with AccessDenied into a swallowed exception and the cache never
+# existed. Widening the condition to cover espresso would have "fixed" it by
+# letting the collector overwrite bags and targets, which is precisely what that
+# condition is there to prevent. A partition the collector already owns is the
+# answer, not a wider grant.
+MACHINE_PK = "machine"
 HISTORY_DAYS = 60
 RECENT_GRINDS_SHOWN = 12
 BRIDGE_STALE_AFTER_S = 30 * 60
@@ -127,15 +139,125 @@ def persist_shots(store, recent_shots: list[dict]) -> int:
     return written
 
 
-def load(store, shot_store, now: float) -> dict:
+def load(store, shot_store, now: float, machine_store=None) -> dict:
     since_ms = int((now - HISTORY_DAYS * 86400) * 1000)
     return {
         "bags": store.get("bags").get("bags", []),
         "targets": store.get("targets"),
+        # Last seen scale dose, so the target survives the scale sleeping.
+        # From the collector's own partition: see MACHINE_PK.
+        "scale_cache": machine_store.get("scale") if machine_store else None,
         "status": store.get("status"),
         "grinds": store.since("grind#", f"grind#{since_ms:013d}"),
         "shots": shot_store.since("shot#", shot_key(since_ms)),
     }
+
+
+# The time window the owner dials in to, when they have not said otherwise.
+# 30 to 36 seconds for a 1:2, which is what they actually aim for; a window
+# rather than a point because anywhere inside it is correct.
+DEFAULT_TIME_MIN_S = 30.0
+DEFAULT_TIME_MAX_S = 36.0
+
+# Which dose the machine reports as selected, mapped to the field holding it.
+# The machine says "Dose1"/"Dose2" in dose_mode and carries both values, so the
+# target follows whichever is actually selected rather than being pinned to one.
+DOSE_FIELDS = {"Dose1": "dose_1", "Dose2": "dose_2"}
+
+
+def read_scale_dose(brewing: dict | None, cached: dict | None) -> dict:
+    """The yield target from the scale's own dose setting, surviving sleep.
+
+    Returns what the page needs to explain itself: the target, which dose it came
+    from, both configured doses, and whether the reading is live or remembered.
+
+    The scale powers down on its own after a few minutes, and when it does the
+    machine stops reporting the brewing block - so a target read straight from
+    it would vanish several times a day and the advice would silently fall back
+    to a ratio guess. The last reading is therefore remembered and reused. That
+    is sound rather than a fudge: the dose setting is a configuration the owner
+    changes deliberately on the scale, not a measurement that goes stale, so the
+    remembered value is still the right target while the scale sleeps.
+
+    Everything is optional. A machine with no scale, a first run with nothing
+    cached, or a malformed block all return no target, and the caller falls back
+    to the ratio - which is why nothing here raises.
+    """
+    live = brewing if isinstance(brewing, dict) else {}
+    mode = live.get("dose_mode")
+    field = DOSE_FIELDS.get(mode) if isinstance(mode, str) else None
+
+    def _positive(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        # A zero or negative dose is not a target; it is a reading to ignore.
+        return number if number > 0 else None
+
+    doses = {name: _positive(live.get(key)) for name, key in DOSE_FIELDS.items()}
+    target = _positive(live.get(field)) if field else None
+
+    if target is not None:
+        return {
+            "target_yield_g": target,
+            "source": "scale",
+            "active_dose": mode,
+            "doses": {k: v for k, v in doses.items() if v is not None},
+            "live": True,
+        }
+
+    # Nothing usable live: fall back to what was last seen, if anything.
+    remembered = cached if isinstance(cached, dict) else {}
+    target = _positive(remembered.get("target_yield_g"))
+    if target is None:
+        return {"target_yield_g": None, "source": None, "live": False}
+    return {
+        "target_yield_g": target,
+        "source": "scale_cached",
+        "active_dose": remembered.get("active_dose"),
+        "doses": remembered.get("doses") or {},
+        "live": False,
+        "cached_utc": remembered.get("cached_utc"),
+    }
+
+
+def remember_scale_dose(store, scale: dict | None, now: float) -> None:
+    """Persist a live scale reading so it outlives the scale going to sleep.
+
+    Only a live reading is written. Writing a cached one back would refresh
+    cached_utc on every render and make a reading from last week look current,
+    which is the one thing the timestamp exists to prevent.
+
+    Writes only on change, because this runs every five minutes and the dose
+    setting changes a few times a year. Best-effort by design: the advice is
+    already assembled by the time this is called, so a failure here must not
+    cost the page - it only means the cache is staler than it could be.
+    """
+    # No store is a legitimate state, not an error: a caller that passed only the
+    # two stores it needed should not produce a logged exception every render.
+    if store is None:
+        return
+    if not scale or not scale.get("live") or not scale.get("target_yield_g"):
+        return
+    record = {
+        "target_yield_g": scale["target_yield_g"],
+        "active_dose": scale.get("active_dose"),
+        "doses": scale.get("doses") or {},
+        "cached_utc": int(now),
+    }
+    try:
+        previous = store.get("scale") or {}
+        same = (previous.get("target_yield_g") == record["target_yield_g"]
+                and previous.get("active_dose") == record["active_dose"]
+                and (previous.get("doses") or {}) == record["doses"])
+        if same:
+            return
+        store.put({"sk": "scale", **record})
+        logger.info("remembered the scale dose: %s = %.1f g",
+                    record["active_dose"], record["target_yield_g"])
+    except Exception:  # noqa: BLE001
+        logger.exception("could not remember the scale dose")
 
 
 def build_section(state: dict, now: float) -> dict:
@@ -157,13 +279,31 @@ def build_section(state: dict, now: float) -> dict:
     # quiet for good - it would always report on_target however the grind was
     # set. The target has to be a thing being aimed at, not a mirror of where the
     # grind already is.
-    targets = {"ratio": 2.0, "time_s": 28.0}
-    chosen = {"ratio": False, "time_s": False}
+    targets = {"ratio": 2.0, "time_s": 28.0,
+               "time_min_s": DEFAULT_TIME_MIN_S, "time_max_s": DEFAULT_TIME_MAX_S}
+    chosen = {"ratio": False, "time_s": False,
+              "time_min_s": False, "time_max_s": False}
     stored = state.get("targets") or {}
-    for key in ("ratio", "time_s"):
+    for key in ("ratio", "time_s", "time_min_s", "time_max_s"):
         if stored.get(key):
             targets[key] = float(stored[key])
             chosen[key] = True
+
+    # How much should come out, and where that number came from.
+    #
+    # The scale is the authority: it is what actually stops the shot, so its dose
+    # setting is the target rather than something inferred from a ratio. The
+    # ratio becomes a derived display value - yield over the dose the grinder
+    # weighed - which is one fewer number to keep in sync with reality.
+    #
+    # The scale sleeps on its own after a while, and the dashboard has to keep
+    # working when it does, so the last reading is remembered. A cached dose is
+    # the same dose: it only changes when the owner changes it on the scale, not
+    # when the scale powers down.
+    scale = read_scale_dose(state.get("brewing"), state.get("scale_cache"))
+    if scale.get("target_yield_g"):
+        targets["yield_g"] = scale["target_yield_g"]
+        targets["yield_source"] = scale["source"]
 
     grinds = sorted(state.get("grinds") or [], key=lambda g: g["observed_utc"])
     # Stamp the bag that was in the grinder at the time, so the page need not
@@ -177,8 +317,14 @@ def build_section(state: dict, now: float) -> dict:
     samples = advisor.join_shots(grinds, state.get("shots") or [],
                                  bag_changes=advisor.bag_change_times(bags))
     advisor.annotate_bags(samples, bags)
-    advice = advisor.advise(samples, target_ratio=targets["ratio"],
-                            target_time_s=targets["time_s"])
+    advice = advisor.advise(
+        samples,
+        target_ratio=targets["ratio"],
+        target_time_s=targets["time_s"],
+        target_yield_g=targets.get("yield_g"),
+        time_min_s=targets["time_min_s"],
+        time_max_s=targets["time_max_s"],
+    )
 
     weighed = [g for g in grinds if g.get("measured_g") and g.get("target_g")]
     within = sum(1 for g in weighed if abs(g["measured_g"] - g["target_g"]) <= 0.2)
@@ -204,6 +350,7 @@ def build_section(state: dict, now: float) -> dict:
         "recent_grinds": list(reversed(grinds))[:RECENT_GRINDS_SHOWN],
         "bags": bags,
         "targets": targets,
+        "scale": scale,
         # Which targets are the owner's choice and which are this module's
         # fallback. The page says so rather than presenting both as settled.
         "targets_chosen": chosen,
@@ -213,7 +360,7 @@ def build_section(state: dict, now: float) -> dict:
 
 
 def attach(machine_data: dict, store=None, shot_store=None,
-           now: float | None = None) -> dict:
+           now: float | None = None, machine_store=None) -> dict:
     """Add the grinder section when the flag is on. Never raises.
 
     With the flag off nothing is added to the published snapshot at all, not even a
@@ -232,6 +379,7 @@ def attach(machine_data: dict, store=None, shot_store=None,
             table = boto3.resource("dynamodb").Table(table_name)
             store = store or Store(table, PK)
             shot_store = shot_store or Store(table, SHOTS_PK)
+            machine_store = machine_store or Store(table, MACHINE_PK)
         except Exception:  # noqa: BLE001
             logger.exception("could not open the espresso log table")
     if store is None or shot_store is None:
@@ -250,7 +398,13 @@ def attach(machine_data: dict, store=None, shot_store=None,
         return machine_data
 
     try:
-        machine_data["grinder"] = build_section(load(store, shot_store, now), now)
+        state = load(store, shot_store, now, machine_store)
+        # The scale's dose setting lives on the machine, not in the log, so it
+        # arrives with the rest of the machine data rather than from the store.
+        state["brewing"] = machine_data.get("brewing")
+        section = build_section(state, now)
+        machine_data["grinder"] = section
+        remember_scale_dose(machine_store, section.get("scale"), now)
     except Exception:  # noqa: BLE001
         # Log the detail; publish only that it is unavailable. data.json is public.
         logger.exception("could not build the grinder section")

@@ -106,14 +106,15 @@
           <div class="section-head"><div><div class="kicker">What you are aiming for</div><h3>Targets</h3></div></div>
           <p id="targets-readonly" class="grinder-note targets-readonly" data-visitor></p>
           <form id="target-form" class="grinder-form" data-owner hidden>
-            <label>Brew ratio <span>1 : x</span>
-              <input id="target-ratio" type="number" step="0.05" min="0.5" max="6" inputmode="decimal">
+            <label>Shot time from <span>sec</span>
+              <input id="target-time-min" type="number" step="1" min="5" max="120" inputmode="numeric">
             </label>
-            <label>Shot time <span>sec</span>
-              <input id="target-time" type="number" step="1" min="5" max="120" inputmode="numeric">
+            <label>up to <span>sec</span>
+              <input id="target-time-max" type="number" step="1" min="5" max="120" inputmode="numeric">
             </label>
             <button type="submit" class="action">Save targets</button>
-            <p id="target-note" class="grinder-note">You set the ratio and the time; the grinder reports the dose it weighed and the machine reports the yield, so neither is entered here. A ratio fixes the grams out, not how long they take, which is why the time is a separate target rather than something worked out from the ratio.</p>
+            <p id="target-yield-note" class="grinder-note"></p>
+            <p id="target-note" class="grinder-note">A range rather than one number: anywhere inside it is a good shot, so there is nothing to correct. How much comes out is read from the scale&rsquo;s own dose setting and how much goes in from the grinder, so the brew ratio is worked out from those two rather than entered. A ratio fixes the grams out, not how long they take, which is why the time is still a target of its own.</p>
           </form>
         </aside>
 

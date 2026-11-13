@@ -152,13 +152,15 @@ class SectionTests(unittest.TestCase):
 
     def test_defaults_when_nothing_stored(self):
         s = feed.build_section(self.state(), NOW)
-        self.assertEqual(s["targets"], {"ratio": 2.0, "time_s": 28.0})
+        self.assertEqual(s["targets"], {"ratio": 2.0, "time_s": 28.0,
+                                        "time_min_s": 30.0, "time_max_s": 36.0})
         self.assertEqual(s["advice"]["status"], "insufficient_data")
         self.assertFalse(s["bridge_online"])
 
     def test_stored_targets_are_used(self):
         s = feed.build_section(self.state(targets={"ratio": 2.2, "time_s": 30}), NOW)
-        self.assertEqual(s["targets"], {"ratio": 2.2, "time_s": 30.0})
+        self.assertEqual(s["targets"], {"ratio": 2.2, "time_s": 30.0,
+                                        "time_min_s": 30.0, "time_max_s": 36.0})
 
     def test_bridge_online_reflects_heartbeat_age(self):
         fresh = feed.build_section(self.state(status={"observed_utc": NOW - 60}), NOW)
@@ -234,18 +236,27 @@ class TargetProvenanceTest(unittest.TestCase):
 
     def test_nothing_saved_is_reported_as_chosen_by_nobody(self):
         section = self._section({})
-        self.assertEqual(section["targets"], {"ratio": 2.0, "time_s": 28.0})
-        self.assertEqual(section["targets_chosen"], {"ratio": False, "time_s": False})
+        self.assertEqual(section["targets"], {"ratio": 2.0, "time_s": 28.0,
+                                              "time_min_s": 30.0, "time_max_s": 36.0})
+        self.assertEqual(section["targets_chosen"],
+                         {"ratio": False, "time_s": False,
+                          "time_min_s": False, "time_max_s": False})
 
     def test_a_saved_target_is_reported_as_chosen(self):
         section = self._section({"ratio": 2.2, "time_s": 36})
-        self.assertEqual(section["targets"], {"ratio": 2.2, "time_s": 36.0})
-        self.assertEqual(section["targets_chosen"], {"ratio": True, "time_s": True})
+        self.assertEqual(section["targets"], {"ratio": 2.2, "time_s": 36.0,
+                                              "time_min_s": 30.0, "time_max_s": 36.0})
+        self.assertEqual(section["targets_chosen"],
+                         {"ratio": True, "time_s": True,
+                          "time_min_s": False, "time_max_s": False})
 
     def test_each_target_is_tracked_independently(self):
         section = self._section({"time_s": 36})
-        self.assertEqual(section["targets"], {"ratio": 2.0, "time_s": 36.0})
-        self.assertEqual(section["targets_chosen"], {"ratio": False, "time_s": True})
+        self.assertEqual(section["targets"], {"ratio": 2.0, "time_s": 36.0,
+                                              "time_min_s": 30.0, "time_max_s": 36.0})
+        self.assertEqual(section["targets_chosen"],
+                         {"ratio": False, "time_s": True,
+                          "time_min_s": False, "time_max_s": False})
 
     def test_the_target_is_never_derived_from_the_shot_history(self):
         """A target taken from recent flow equals observed flow, so the advisor
@@ -260,3 +271,226 @@ class TargetProvenanceTest(unittest.TestCase):
         self.assertEqual(section["targets"]["time_s"], 28.0,
                          "the fallback must not follow the 37 s shots")
         self.assertFalse(section["targets_chosen"]["time_s"])
+
+
+LIVE_BREWING = {"dose_mode": "Dose1", "dose_1": 36.0, "dose_2": 45.0,
+                "dose_range": "5.0-100.0g"}
+
+
+class ScaleDoseTest(unittest.TestCase):
+    """The yield target comes from the scale, and survives the scale sleeping.
+
+    The scale powers down on its own after a few minutes, and the machine then
+    stops reporting the brewing block. A target read straight from it would
+    disappear several times a day and the advice would quietly fall back to a
+    ratio guess, so the last reading is remembered.
+
+    That is sound rather than a convenience: the dose setting is configuration
+    the owner changes deliberately on the scale, not a measurement that goes
+    stale, so the remembered value is still the correct target while it sleeps.
+    """
+
+    def test_the_active_dose_is_the_target(self):
+        out = feed.read_scale_dose(LIVE_BREWING, None)
+        self.assertEqual(out["target_yield_g"], 36.0)
+        self.assertEqual(out["active_dose"], "Dose1")
+        self.assertEqual(out["source"], "scale")
+        self.assertTrue(out["live"])
+
+    def test_switching_the_scale_to_dose_two_moves_the_target(self):
+        brewing = dict(LIVE_BREWING, dose_mode="Dose2")
+        out = feed.read_scale_dose(brewing, None)
+        self.assertEqual(out["target_yield_g"], 45.0)
+        self.assertEqual(out["active_dose"], "Dose2")
+
+    def test_both_doses_are_reported_so_the_page_can_show_them(self):
+        out = feed.read_scale_dose(LIVE_BREWING, None)
+        self.assertEqual(out["doses"], {"Dose1": 36.0, "Dose2": 45.0})
+
+    def test_a_sleeping_scale_keeps_the_last_known_target(self):
+        cache = {"target_yield_g": 36.0, "active_dose": "Dose1",
+                 "doses": {"Dose1": 36.0}, "cached_utc": 1700000000}
+        for absent in (None, {}, {"dose_mode": None}):
+            out = feed.read_scale_dose(absent, cache)
+            self.assertEqual(out["target_yield_g"], 36.0)
+            self.assertEqual(out["source"], "scale_cached")
+            self.assertFalse(out["live"], "a remembered reading is not live")
+            self.assertEqual(out["cached_utc"], 1700000000)
+
+    def test_a_live_reading_beats_the_cache(self):
+        cache = {"target_yield_g": 45.0, "active_dose": "Dose2"}
+        out = feed.read_scale_dose(LIVE_BREWING, cache)
+        self.assertEqual(out["target_yield_g"], 36.0)
+        self.assertTrue(out["live"])
+
+    def test_no_scale_and_no_cache_means_no_target(self):
+        """The caller then falls back to the ratio, which is why this is None."""
+        out = feed.read_scale_dose(None, None)
+        self.assertIsNone(out["target_yield_g"])
+        self.assertIsNone(out["source"])
+
+    def test_a_zero_or_negative_dose_is_not_a_target(self):
+        for bad in (0, 0.0, -1, -36.0):
+            out = feed.read_scale_dose(dict(LIVE_BREWING, dose_1=bad), None)
+            self.assertIsNone(out["target_yield_g"],
+                              "%r was taken as a target" % bad)
+
+    def test_malformed_values_do_not_raise(self):
+        for bad in ("thirty-six", None, [], {}, float("nan")):
+            out = feed.read_scale_dose(dict(LIVE_BREWING, dose_1=bad), None)
+            # NaN is not > 0, so it is rejected along with the rest.
+            self.assertIsNone(out["target_yield_g"], "%r leaked through" % bad)
+
+    def test_an_unknown_dose_mode_falls_back_rather_than_guessing(self):
+        out = feed.read_scale_dose(dict(LIVE_BREWING, dose_mode="Dose7"), None)
+        self.assertIsNone(out["target_yield_g"])
+
+    def test_continuous_mode_has_no_weight_target(self):
+        """In Continuous the machine does not stop on weight at all."""
+        out = feed.read_scale_dose(dict(LIVE_BREWING, dose_mode="Continuous"), None)
+        self.assertIsNone(out["target_yield_g"])
+
+    def test_a_non_dict_brewing_block_does_not_raise(self):
+        for bad in ("Dose1", 36.0, [], 0):
+            self.assertIsNone(feed.read_scale_dose(bad, None)["target_yield_g"])
+
+
+class ScaleCacheWriteTest(unittest.TestCase):
+    class _Store:
+        def __init__(self, existing=None):
+            self.existing = existing or {}
+            self.writes = []
+
+        def get(self, sk):
+            return self.existing if sk == "scale" else {}
+
+        def put(self, item):
+            self.writes.append(item)
+
+    def test_a_live_reading_is_remembered(self):
+        store = self._Store()
+        feed.remember_scale_dose(store, feed.read_scale_dose(LIVE_BREWING, None), 1700.0)
+        self.assertEqual(len(store.writes), 1)
+        self.assertEqual(store.writes[0]["sk"], "scale")
+        self.assertEqual(store.writes[0]["target_yield_g"], 36.0)
+        self.assertEqual(store.writes[0]["cached_utc"], 1700)
+
+    def test_a_cached_reading_is_not_written_back(self):
+        """Rewriting it would refresh cached_utc and make a stale reading look
+        current, which is the one thing that timestamp exists to prevent."""
+        store = self._Store()
+        cached = feed.read_scale_dose(None, {"target_yield_g": 36.0})
+        feed.remember_scale_dose(store, cached, 1700.0)
+        self.assertEqual(store.writes, [])
+
+    def test_an_unchanged_reading_is_not_rewritten_every_render(self):
+        existing = {"target_yield_g": 36.0, "active_dose": "Dose1",
+                    "doses": {"Dose1": 36.0, "Dose2": 45.0}}
+        store = self._Store(existing)
+        feed.remember_scale_dose(store, feed.read_scale_dose(LIVE_BREWING, None), 1700.0)
+        self.assertEqual(store.writes, [], "wrote an unchanged dose")
+
+    def test_a_changed_dose_is_written(self):
+        existing = {"target_yield_g": 36.0, "active_dose": "Dose1",
+                    "doses": {"Dose1": 36.0, "Dose2": 45.0}}
+        store = self._Store(existing)
+        switched = feed.read_scale_dose(dict(LIVE_BREWING, dose_mode="Dose2"), None)
+        feed.remember_scale_dose(store, switched, 1800.0)
+        self.assertEqual(len(store.writes), 1)
+        self.assertEqual(store.writes[0]["target_yield_g"], 45.0)
+
+    def test_a_store_failure_does_not_propagate(self):
+        """The advice is already built by the time this runs; a cache write
+        failure must not cost the page."""
+        class Broken:
+            def get(self, sk):
+                raise RuntimeError("dynamo is unhappy")
+
+            def put(self, item):
+                raise RuntimeError("dynamo is unhappy")
+
+        feed.remember_scale_dose(Broken(), feed.read_scale_dose(LIVE_BREWING, None), 1700.0)
+
+    def test_nothing_is_written_when_there_is_no_reading(self):
+        store = self._Store()
+        for scale in (None, {}, {"live": True, "target_yield_g": None}):
+            feed.remember_scale_dose(store, scale, 1700.0)
+        self.assertEqual(store.writes, [])
+
+
+class ScaleCachePartitionTest(unittest.TestCase):
+    """The scale cache must be written where the collector is allowed to write.
+
+    The first version wrote it to the espresso partition. The collector's IAM
+    policy conditions PutItem on dynamodb:LeadingKeys, which does not include
+    that partition, so every write failed with AccessDenied straight into a
+    swallowed exception - and the cache silently never existed. The symptom
+    would have been the yield target vanishing whenever the scale slept, which
+    is the entire thing the cache exists to prevent, and nothing in the logs
+    anyone reads.
+
+    Asserted against the template rather than trusted, because the two halves
+    live in different files and a swallowed exception means nothing complains.
+    """
+
+    def test_the_cache_is_not_written_to_the_owner_partition(self):
+        self.assertNotEqual(feed.MACHINE_PK, feed.PK,
+                            "the collector may not write the owner's partition")
+
+    def test_the_template_allows_the_partition_the_code_writes(self):
+        import os
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "cloudformation", "main.yaml")) as fh:
+            body = fh.read()
+        block = re.search(
+            r"Action: dynamodb:PutItem.*?dynamodb:LeadingKeys:\n((?:\s+- \w+\n)+)",
+            body, re.S)
+        self.assertIsNotNone(block, "could not find the collector's PutItem grant")
+        allowed = set(re.findall(r"-\s+(\w+)", block.group(1)))
+        self.assertIn(feed.MACHINE_PK, allowed,
+                      "the code writes %r but IAM allows only %s"
+                      % (feed.MACHINE_PK, sorted(allowed)))
+        self.assertIn(feed.SHOTS_PK, allowed)
+
+    def test_the_template_still_denies_the_owner_partition(self):
+        """The tempting fix was to add espresso here, which would let the
+        collector overwrite bags and targets."""
+        import os
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "cloudformation", "main.yaml")) as fh:
+            body = fh.read()
+        block = re.search(
+            r"Action: dynamodb:PutItem.*?dynamodb:LeadingKeys:\n((?:\s+- \w+\n)+)",
+            body, re.S)
+        allowed = set(re.findall(r"-\s+(\w+)", block.group(1)))
+        self.assertNotIn(feed.PK, allowed,
+                         "the collector must never be able to write bags or targets")
+
+    def test_the_cache_write_targets_the_machine_store(self):
+        """attach must hand remember_scale_dose the machine store, not the
+        owner store: passing the wrong one is how this broke the first time."""
+        seen = {}
+
+        class Recorder:
+            def __init__(self, name):
+                self.name = name
+
+            def get(self, sk):
+                return {}
+
+            def put(self, item):
+                seen.setdefault(self.name, []).append(item)
+
+            def since(self, prefix, since_key):
+                return []
+
+        owner, shots, machine = Recorder("owner"), Recorder("shots"), Recorder("machine")
+        data = {"brewing": dict(LIVE_BREWING), "recent_shots": []}
+        with mock.patch.dict(os.environ, {"GRINDER_FEATURE_ENABLED": "true"}):
+            feed.attach(data, store=owner, shot_store=shots,
+                        now=1700.0, machine_store=machine)
+        self.assertIn("machine", seen, "the cache was not written to the machine store")
+        self.assertEqual(seen["machine"][0]["sk"], "scale")
+        self.assertNotIn("owner", seen, "something was written to the owner partition")

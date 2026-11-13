@@ -738,9 +738,20 @@ Resources:
                   - dynamodb:GetItem
                   - dynamodb:Query
                 Resource: !GetAtt EspressoLogTable.Arn
-              # ...and write shot history only. The La Marzocco cloud exposes just the
-              # latest five shots, so the collector persists them under their own
-              # partition key; LeadingKeys stops it ever writing bags or targets.
+              # ...and write only the partitions it owns. The La Marzocco cloud
+              # exposes just the latest five shots, so the collector persists them
+              # under their own partition key, and the scale's dose setting under
+              # another; LeadingKeys stops it ever writing bags or targets.
+              #
+              # Both keys are listed rather than the condition being relaxed. The
+              # first version of the scale cache wrote to the espresso partition,
+              # which this condition denies, so every write failed with
+              # AccessDenied into a swallowed exception and the cache silently
+              # never existed - taking with it the whole point of the cache, which
+              # is that the yield target survives the scale going to sleep. The
+              # tempting fix was to add espresso to this list, which would have let
+              # the collector overwrite the owner's bags and targets: exactly what
+              # the condition is here to prevent. The partition moved instead.
               - Effect: Allow
                 Action: dynamodb:PutItem
                 Resource: !GetAtt EspressoLogTable.Arn
@@ -748,6 +759,7 @@ Resources:
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys:
                       - shots
+                      - machine
               - Effect: Allow
                 Action:
                   - secretsmanager:GetSecretValue
