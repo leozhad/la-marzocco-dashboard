@@ -667,6 +667,13 @@ Resources:
               - apigateway:PUT
               - apigateway:PATCH
               - apigateway:DELETE
+              # Not verbs, and not optional: the ApiGatewayV2 Stage handler calls
+              # TagResource because the stack tags its resources, and the deploy
+              # failed on exactly this. The resource schema lists both, and I
+              # dropped them on the incorrect reasoning that API Gateway's IAM
+              # model is HTTP verbs alone.
+              - apigateway:TagResource
+              - apigateway:UntagResource
             Resource:
               - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis'
               - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis/*'
