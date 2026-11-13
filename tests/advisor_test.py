@@ -197,6 +197,62 @@ class AdviceTests(unittest.TestCase):
         self.assertLess(a.delta_mm, 0)  # B is far too fast, so go finer
 
 
+
+class HeadlineTests(unittest.TestCase):
+    """The headline must name the setting to dial in, not just the change.
+
+    The grinder's own display shows an absolute dial position, so a relative
+    "go coarser by 0.010 mm" leaves the reader doing arithmetic against a number
+    they then have to go and read off the machine.
+    """
+
+    @staticmethod
+    def _samples(last_mm):
+        rows = [(0.02, 30.0), (0.04, 32.0), (0.06, 34.0)]
+        out = [Sample(utc=1000 + i * 100, dose_g=18.0, yield_g=36.0, time_s=t,
+                      grind_mm=mm, bag="b1") for i, (mm, t) in enumerate(rows)]
+        out.append(Sample(utc=2000, dose_g=18.0, yield_g=36.0, time_s=34.0,
+                          grind_mm=last_mm, bag="b1"))
+        return out
+
+    def test_headline_names_the_target_setting(self):
+        adv = advise(self._samples(0.060), target_ratio=2.0, target_time_s=28.0)
+        self.assertEqual("ok", adv.status)
+        self.assertIsNotNone(adv.suggested_mm)
+        # The number to dial in appears in the headline itself.
+        self.assertIn(f"{adv.suggested_mm:.3f}", adv.headline)
+        # And the change is still there, as supporting detail.
+        self.assertIn(f"{abs(adv.delta_mm):.3f}", adv.headline)
+
+    def test_headline_falls_back_when_the_dial_is_unknown(self):
+        # Every grind before the 'ddd' firmware patch has no recorded dial
+        # position, which is most of the backfilled history, so there is often
+        # no absolute setting to name.
+        adv = advise(self._samples(None), target_ratio=2.0, target_time_s=28.0)
+        self.assertIsNone(adv.current_mm)
+        self.assertIsNone(adv.suggested_mm)
+        self.assertRegex(adv.headline, r"^Go (coarser|finer) by")
+        self.assertNotIn("None", adv.headline)
+
+    def test_on_target_headline_names_where_to_leave_it(self):
+        flat = [Sample(utc=1000 + i * 100, dose_g=18.0, yield_g=36.0, time_s=28.0,
+                       grind_mm=0.05 + i * 0.01, bag="b1") for i in range(3)]
+        flat.append(Sample(utc=2000, dose_g=18.0, yield_g=36.0, time_s=28.0,
+                           grind_mm=0.060, bag="b1"))
+        adv = advise(flat, target_ratio=2.0, target_time_s=28.0)
+        if adv.status == "on_target":
+            self.assertIn("0.060", adv.headline)
+            self.assertNotIn("None", adv.headline)
+
+    def test_no_headline_ever_renders_a_none(self):
+        for last in (0.060, None):
+            for ratio, time_s in ((2.0, 28.0), (2.5, 24.0), (1.5, 35.0)):
+                adv = advise(self._samples(last), target_ratio=ratio,
+                             target_time_s=time_s)
+                self.assertNotIn("None", adv.headline, adv.status)
+                self.assertNotIn("nan", adv.headline.lower(), adv.status)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

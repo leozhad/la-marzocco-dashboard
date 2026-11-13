@@ -19,6 +19,70 @@ const DEFAULT_TARGETS = { ratio: 2.0, time_s: 28 };
 
 const num = (v, digits = 2) => (Number.isFinite(v) ? v.toFixed(digits) : '—');
 const mm = v => (Number.isFinite(v) ? `${v.toFixed(3)} mm` : '—');
+
+/* The note under the flow target, which says where the target came from.
+ *
+ * Every piece of advice on this page is measured against these two numbers, and
+ * until now nothing distinguished a target the owner chose from the fallback
+ * this file ships. That mattered: no target had ever been saved, so advice was
+ * being given against a 28 s default nobody had seen, while shots ran nearer
+ * 37 s - so the page said "go coarser" with complete confidence, about a
+ * number that was never a decision.
+ *
+ * Saying "default" is the whole fix. The arithmetic was never wrong; the
+ * premise was unexamined, and only the owner can say whether 28 s is what they
+ * want. Where the measured time is far from the target, the gap is named too,
+ * because that gap is the entire reason the advice is non-zero. */
+export function targetNote(advice, targets, chosen = {}) {
+  const time = advice?.target_time_s ?? targets?.time_s;
+  const parts = [`${num(time, 0)} s at 1:${num(targets?.ratio, 1)}`];
+
+  const unset = [
+    chosen.time_s === false ? 'time' : null,
+    chosen.ratio === false ? 'ratio' : null,
+  ].filter(Boolean);
+  if (unset.length) parts.push(`${unset.join(' and ')} still default`);
+
+  /* Only worth saying when the gap is big enough to be the point. Two seconds
+   * is noise between shots; ten is why the advice reads as it does. */
+  const observed = advice?.observed_time_s;
+  if (Number.isFinite(observed) && Number.isFinite(time) && Math.abs(observed - time) >= 5) {
+    parts.push(`you pull ${num(observed, 0)} s`);
+  }
+  return parts.join(' · ');
+}
+
+/* How many grams the targets are actually asking for, and from how much coffee.
+ *
+ * Neither number is a new input and neither is sent by the API. The advisor
+ * builds its flow target as (dose * ratio) / time, so multiplying that flow by
+ * the same time gives the dose * ratio it was built from - the grams out you are
+ * aiming for - and dividing that by the ratio recovers the dose the grinder
+ * weighed. Both are therefore derived from values already on screen.
+ *
+ * This exists because the targets form takes a ratio and a time, and those two
+ * do not tell you the one number you weigh on the scale. Working out 18.0 x 2.04
+ * by hand, every time, is exactly the arithmetic the headline change removed
+ * from the grind setting.
+ *
+ * Time is not derivable the same way and is not treated as if it were: a ratio
+ * fixes the grams out, not how long they take, so both remain real inputs. */
+export function targetYield(advice, targets) {
+  const flow = advice?.target_flow;
+  const time = advice?.target_time_s ?? targets?.time_s;
+  const ratio = targets?.ratio;
+  if (!Number.isFinite(flow) || !Number.isFinite(time)) {
+    return { value: '—', note: 'needs a flow target' };
+  }
+  const grams = flow * time;
+  if (!Number.isFinite(ratio) || ratio <= 0) {
+    return { value: `${num(grams, 1)} g`, note: 'out' };
+  }
+  return {
+    value: `${num(grams, 1)} g`,
+    note: `out of ${num(grams / ratio, 1)} g in, at 1:${num(ratio, 2)}`,
+  };
+}
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
@@ -149,9 +213,11 @@ function renderAdvice(root, grinder) {
 
   metrics.hidden = false;
   const t = state.targets;
+  const yieldTarget = targetYield(advice, t);
   const pairs = [
     ['Flow now', `${num(advice.observed_flow)} g/s`, `${num(advice.observed_time_s, 0)} s`],
-    ['Flow target', `${num(advice.target_flow)} g/s`, `${num(advice.target_time_s ?? t.time_s, 0)} s at 1:${num(t.ratio, 1)}`],
+    ['Flow target', `${num(advice.target_flow)} g/s`, targetNote(advice, t, state.chosen)],
+    ['Target yield', yieldTarget.value, yieldTarget.note],
     ['Setting now', mm(advice.current_mm), `${advice.shots_used || 0} shot(s) used`],
     ['Suggested', mm(advice.suggested_mm),
       Number.isFinite(advice.delta_mm) ? `${advice.delta_mm >= 0 ? '+' : ''}${advice.delta_mm.toFixed(3)} mm` : 'no change yet'],
@@ -248,6 +314,9 @@ export function initGrinder(root, getData, { onChange = () => {} } = {}) {
   const adopt = server => {
     if (Array.isArray(server?.bags)) state.bags = server.bags;
     if (server?.targets) state.targets = { ...DEFAULT_TARGETS, ...server.targets };
+    /* Which of the two targets the owner actually set. Absent on an older
+     * payload, in which case claim nothing rather than guess. */
+    state.chosen = server?.targets_chosen || {};
   };
 
   const render = (notify = false) => {

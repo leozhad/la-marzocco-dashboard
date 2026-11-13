@@ -246,7 +246,9 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
         step = max_step_mm / 2
         return Advice(
             status="need_probe",
-            headline=f"Try {step:+.3f} mm as a test",
+            headline=(f"Set the grind to {current_mm + step:.3f} mm as a test"
+                      if current_mm is not None
+                      else f"Try {step:+.3f} mm as a test"),
             detail=(
                 f"The grind setting has not varied enough to measure how this grinder "
                 f"responds ({note}). Rather than guess, change the grind by about "
@@ -272,7 +274,8 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
     if abs(delta) < deadband_mm:
         return Advice(
             status="on_target",
-            headline="Leave it where it is",
+            headline=(f"Leave the grind at {current_mm:.3f} mm"
+                      if current_mm is not None else "Leave it where it is"),
             detail=(
                 f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a "
                 f"target of {target_flow:.2f} g/s ({target_time_s:.0f} s). The implied "
@@ -293,7 +296,12 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
 
     return Advice(
         status="ok",
-        headline=f"Go {direction} by {abs(delta):.3f} mm",
+        headline=(
+            f"Set the grind to {current_mm + delta:.3f} mm"
+            f" ({abs(delta):.3f} {direction})"
+            if current_mm is not None
+            else f"Go {direction} by {abs(delta):.3f} mm"
+        ),
         detail=(
             f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a target "
             f"of {target_flow:.2f} g/s ({target_time_s:.0f} s). On {n_used} shots with "
