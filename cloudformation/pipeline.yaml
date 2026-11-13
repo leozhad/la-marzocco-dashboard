@@ -704,6 +704,27 @@ Resources:
             # to pin in a policy written beforehand - the same shape as the
             # CloudFront creates. The containment is that this role is reachable
             # only through the pipeline, and the pipeline deploys one stack.
+            #
+            # Measured rather than assumed, because review raised this as a way
+            # to re-tag other APIs and defeat tag-based authorisation:
+            #
+            #   - This region holds no other API Gateway v2 API.
+            #   - The account's two other APIs, fitness-planner-api and
+            #     PublicApi, are v1 REST APIs. Their control-plane ARNs are
+            #     under '/restapis/', which '/apis/*' does not match, and their
+            #     tag ARNs encode '/restapis/' too, which the '/tags/' entry
+            #     above does not match either.
+            #   - Domain names, VPC links and usage plans are likewise out of
+            #     reach: each sits under its own path.
+            #
+            # A condition on aws:TagKeys was the suggested narrowing. It is not
+            # applied, and deliberately: the stage carries no Tags property and
+            # the deploy action sets no stack tags, so there is no key list in
+            # the template to derive one from - it would have to be guessed, and
+            # a guessed key list that turns out short fails the deploy and rolls
+            # the stack back. Guessing here is what caused the outage this
+            # change is fixing. If a second v2 API ever lands in this region,
+            # revisit it with the key set read off a real tagging call.
 
           - Sid: Alarms
             Effect: Allow
