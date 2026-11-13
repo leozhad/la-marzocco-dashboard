@@ -270,6 +270,12 @@ def clean_bag(raw: dict) -> dict:
     return {k: v for k, v in bag.items() if v is not None}
 
 
+# Every field a targets item may hold. Named once so the cleaner, the merge in
+# write() and the reader in read_owner_state cannot drift apart - a field missing
+# from this list is silently dropped on the next save.
+TARGET_FIELDS = ("ratio", "time_s", "time_min_s", "time_max_s")
+
+
 def clean_targets(raw: dict) -> dict:
     """The dial-in targets: a time window, and a ratio that is now a fallback.
 
@@ -426,9 +432,28 @@ def write(kind: str, cleaned) -> dict:
                                         "updated_utc": now}))
         return {"bags": cleaned}
     if kind == "targets":
-        _table.put_item(Item=to_dynamo({"pk": PK, "sk": "targets", **cleaned,
+        # Merged over what is stored, not written over it.
+        #
+        # Every field became optional when the time window arrived, and the page
+        # now posts only the two bounds - so a full-item put silently deleted the
+        # stored ratio on every single save. The advisor then fell back to a
+        # hard-coded 2.0 that the owner had never chosen, which is the same class
+        # of bug as the 28 second default: arithmetic against a number nobody
+        # picked. A partial update has to merge or it is a delete in disguise.
+        # Only the known target fields are carried forward, by name. A blanket
+        # merge would also carry pk, sk, updated_utc and anything else that ever
+        # landed on the item, and would hand DynamoDB's Decimals back to
+        # to_dynamo, which JSON-encodes and cannot serialise them.
+        stored = _table.get_item(Key={"pk": PK, "sk": "targets"}).get("Item") or {}
+        merged = {}
+        for field in TARGET_FIELDS:
+            if field in cleaned:
+                merged[field] = cleaned[field]
+            elif stored.get(field) is not None:
+                merged[field] = float(stored[field])
+        _table.put_item(Item=to_dynamo({"pk": PK, "sk": "targets", **merged,
                                         "updated_utc": now}))
-        return {"targets": cleaned}
+        return {"targets": merged}
     if kind == "grinds":
         for grind in cleaned:
             _table.put_item(Item=to_dynamo({"pk": PK, "sk": grind_key(grind), **grind}))
@@ -447,8 +472,11 @@ def read_owner_state() -> dict:
         out["bags"] = bags.get("bags", [])
     targets = _table.get_item(Key={"pk": PK, "sk": "targets"}).get("Item")
     if targets:
-        out["targets"] = {"ratio": float(targets.get("ratio", 2)),
-                          "time_s": float(targets.get("time_s", 28))}
+        # Whatever is actually stored, rather than a fixed pair of keys: the
+        # window was invisible to a GET while this returned only ratio and
+        # time_s, so the page could not show what it had just saved.
+        out["targets"] = {field: float(targets[field]) for field in TARGET_FIELDS
+                          if targets.get(field) is not None}
     return out
 
 

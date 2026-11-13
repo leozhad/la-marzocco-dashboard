@@ -31,6 +31,18 @@ PK = "espresso"        # bags, targets, grinds, status: written by the API
 # Shot history gets its own partition key so IAM can confine the collector's writes to
 # it (dynamodb:LeadingKeys). The collector can then never overwrite bags or targets.
 SHOTS_PK = "shots"
+# Machine state the collector observes rather than the owner authoring: at present
+# the scale's dose setting, remembered so it survives the scale sleeping.
+#
+# Its own partition for the same reason shots have one. The collector's PutItem
+# is conditioned on dynamodb:LeadingKeys, and the first version of this cache
+# wrote to the espresso partition - which the collector is denied - so every
+# write failed with AccessDenied into a swallowed exception and the cache never
+# existed. Widening the condition to cover espresso would have "fixed" it by
+# letting the collector overwrite bags and targets, which is precisely what that
+# condition is there to prevent. A partition the collector already owns is the
+# answer, not a wider grant.
+MACHINE_PK = "machine"
 HISTORY_DAYS = 60
 RECENT_GRINDS_SHOWN = 12
 BRIDGE_STALE_AFTER_S = 30 * 60
@@ -127,13 +139,14 @@ def persist_shots(store, recent_shots: list[dict]) -> int:
     return written
 
 
-def load(store, shot_store, now: float) -> dict:
+def load(store, shot_store, now: float, machine_store=None) -> dict:
     since_ms = int((now - HISTORY_DAYS * 86400) * 1000)
     return {
         "bags": store.get("bags").get("bags", []),
         "targets": store.get("targets"),
         # Last seen scale dose, so the target survives the scale sleeping.
-        "scale_cache": store.get("scale"),
+        # From the collector's own partition: see MACHINE_PK.
+        "scale_cache": machine_store.get("scale") if machine_store else None,
         "status": store.get("status"),
         "grinds": store.since("grind#", f"grind#{since_ms:013d}"),
         "shots": shot_store.since("shot#", shot_key(since_ms)),
@@ -221,6 +234,10 @@ def remember_scale_dose(store, scale: dict | None, now: float) -> None:
     already assembled by the time this is called, so a failure here must not
     cost the page - it only means the cache is staler than it could be.
     """
+    # No store is a legitimate state, not an error: a caller that passed only the
+    # two stores it needed should not produce a logged exception every render.
+    if store is None:
+        return
     if not scale or not scale.get("live") or not scale.get("target_yield_g"):
         return
     record = {
@@ -343,7 +360,7 @@ def build_section(state: dict, now: float) -> dict:
 
 
 def attach(machine_data: dict, store=None, shot_store=None,
-           now: float | None = None) -> dict:
+           now: float | None = None, machine_store=None) -> dict:
     """Add the grinder section when the flag is on. Never raises.
 
     With the flag off nothing is added to the published snapshot at all, not even a
@@ -362,6 +379,7 @@ def attach(machine_data: dict, store=None, shot_store=None,
             table = boto3.resource("dynamodb").Table(table_name)
             store = store or Store(table, PK)
             shot_store = shot_store or Store(table, SHOTS_PK)
+            machine_store = machine_store or Store(table, MACHINE_PK)
         except Exception:  # noqa: BLE001
             logger.exception("could not open the espresso log table")
     if store is None or shot_store is None:
@@ -380,13 +398,13 @@ def attach(machine_data: dict, store=None, shot_store=None,
         return machine_data
 
     try:
-        state = load(store, shot_store, now)
+        state = load(store, shot_store, now, machine_store)
         # The scale's dose setting lives on the machine, not in the log, so it
         # arrives with the rest of the machine data rather than from the store.
         state["brewing"] = machine_data.get("brewing")
         section = build_section(state, now)
         machine_data["grinder"] = section
-        remember_scale_dose(store, section.get("scale"), now)
+        remember_scale_dose(machine_store, section.get("scale"), now)
     except Exception:  # noqa: BLE001
         # Log the detail; publish only that it is unavailable. data.json is public.
         logger.exception("could not build the grinder section")

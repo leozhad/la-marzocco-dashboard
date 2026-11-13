@@ -416,3 +416,81 @@ class ScaleCacheWriteTest(unittest.TestCase):
         for scale in (None, {}, {"live": True, "target_yield_g": None}):
             feed.remember_scale_dose(store, scale, 1700.0)
         self.assertEqual(store.writes, [])
+
+
+class ScaleCachePartitionTest(unittest.TestCase):
+    """The scale cache must be written where the collector is allowed to write.
+
+    The first version wrote it to the espresso partition. The collector's IAM
+    policy conditions PutItem on dynamodb:LeadingKeys, which does not include
+    that partition, so every write failed with AccessDenied straight into a
+    swallowed exception - and the cache silently never existed. The symptom
+    would have been the yield target vanishing whenever the scale slept, which
+    is the entire thing the cache exists to prevent, and nothing in the logs
+    anyone reads.
+
+    Asserted against the template rather than trusted, because the two halves
+    live in different files and a swallowed exception means nothing complains.
+    """
+
+    def test_the_cache_is_not_written_to_the_owner_partition(self):
+        self.assertNotEqual(feed.MACHINE_PK, feed.PK,
+                            "the collector may not write the owner's partition")
+
+    def test_the_template_allows_the_partition_the_code_writes(self):
+        import os
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "cloudformation", "main.yaml")) as fh:
+            body = fh.read()
+        block = re.search(
+            r"Action: dynamodb:PutItem.*?dynamodb:LeadingKeys:\n((?:\s+- \w+\n)+)",
+            body, re.S)
+        self.assertIsNotNone(block, "could not find the collector's PutItem grant")
+        allowed = set(re.findall(r"-\s+(\w+)", block.group(1)))
+        self.assertIn(feed.MACHINE_PK, allowed,
+                      "the code writes %r but IAM allows only %s"
+                      % (feed.MACHINE_PK, sorted(allowed)))
+        self.assertIn(feed.SHOTS_PK, allowed)
+
+    def test_the_template_still_denies_the_owner_partition(self):
+        """The tempting fix was to add espresso here, which would let the
+        collector overwrite bags and targets."""
+        import os
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "cloudformation", "main.yaml")) as fh:
+            body = fh.read()
+        block = re.search(
+            r"Action: dynamodb:PutItem.*?dynamodb:LeadingKeys:\n((?:\s+- \w+\n)+)",
+            body, re.S)
+        allowed = set(re.findall(r"-\s+(\w+)", block.group(1)))
+        self.assertNotIn(feed.PK, allowed,
+                         "the collector must never be able to write bags or targets")
+
+    def test_the_cache_write_targets_the_machine_store(self):
+        """attach must hand remember_scale_dose the machine store, not the
+        owner store: passing the wrong one is how this broke the first time."""
+        seen = {}
+
+        class Recorder:
+            def __init__(self, name):
+                self.name = name
+
+            def get(self, sk):
+                return {}
+
+            def put(self, item):
+                seen.setdefault(self.name, []).append(item)
+
+            def since(self, prefix, since_key):
+                return []
+
+        owner, shots, machine = Recorder("owner"), Recorder("shots"), Recorder("machine")
+        data = {"brewing": dict(LIVE_BREWING), "recent_shots": []}
+        with mock.patch.dict(os.environ, {"GRINDER_FEATURE_ENABLED": "true"}):
+            feed.attach(data, store=owner, shot_store=shots,
+                        now=1700.0, machine_store=machine)
+        self.assertIn("machine", seen, "the cache was not written to the machine store")
+        self.assertEqual(seen["machine"][0]["sk"], "scale")
+        self.assertNotIn("owner", seen, "something was written to the owner partition")

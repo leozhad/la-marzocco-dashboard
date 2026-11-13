@@ -276,7 +276,8 @@ class BagTests(unittest.TestCase):
         self.api.handler(request("POST", {"targets": {"ratio": 2.1, "time_s": 29}}))
         body = json.loads(self.api.handler(request("GET"))["body"])
         self.assertEqual(body["bags"][0]["name"], "Sey Ethiopia")
-        self.assertEqual(body["targets"], {"ratio": 2.1, "time_s": 29.0})
+        self.assertEqual(body["targets"], {"ratio": 2.1, "time_s": 29.0,
+                                           "time_min_s": 29.0, "time_max_s": 29.0})
 
     def test_responses_are_not_cacheable(self):
         r = self.post([{"name": "x"}])
@@ -306,7 +307,8 @@ class FloatTests(unittest.TestCase):
     def test_get_returns_plain_numbers(self):
         self.api.handler(request("POST", {"targets": {"ratio": 2.15, "time_s": 28.5}}))
         body = json.loads(self.api.handler(request("GET"))["body"])
-        self.assertEqual(body["targets"], {"ratio": 2.15, "time_s": 28.5})
+        self.assertEqual(body["targets"], {"ratio": 2.15, "time_s": 28.5,
+                                           "time_min_s": 28.5, "time_max_s": 28.5})
 
 
 class ScopeTests(unittest.TestCase):
@@ -680,3 +682,65 @@ class TargetWindowContractTest(unittest.TestCase):
         r = self.api.handler(device_request("POST", {"targets": {"time_min_s": 30,
                                                                  "time_max_s": 36}}))
         self.assertEqual(r["statusCode"], 403)
+
+
+class TargetMergeTest(unittest.TestCase):
+    """A partial target save must merge, not replace.
+
+    Every field became optional when the time window arrived, and the page posts
+    only the two bounds - so a full-item put deleted the stored ratio on every
+    save, and the advisor fell back to a hard-coded 2.0 the owner never chose.
+    That is the same class of bug as the 28 second default it was meant to
+    replace: arithmetic against a number nobody picked.
+    """
+
+    def setUp(self):
+        self.api, self.table = load_module()
+
+    def _save(self, targets):
+        r = self.api.handler(request("POST", {"targets": targets}))
+        self.assertEqual(r["statusCode"], 200, r.get("body"))
+        return json.loads(r["body"])["targets"]
+
+    def test_saving_a_window_keeps_a_previously_stored_ratio(self):
+        self._save({"ratio": 2.4, "time_s": 30})
+        after = self._save({"time_min_s": 30, "time_max_s": 36})
+        self.assertEqual(after["ratio"], 2.4, "the stored ratio was deleted")
+        self.assertEqual((after["time_min_s"], after["time_max_s"]), (30.0, 36.0))
+
+    def test_saving_a_ratio_keeps_a_previously_stored_window(self):
+        self._save({"time_min_s": 30, "time_max_s": 36})
+        after = self._save({"ratio": 2.4})
+        self.assertEqual((after["time_min_s"], after["time_max_s"]), (30.0, 36.0))
+        self.assertEqual(after["ratio"], 2.4)
+
+    def test_a_supplied_field_overwrites_the_stored_one(self):
+        self._save({"ratio": 2.4, "time_min_s": 30, "time_max_s": 36})
+        after = self._save({"time_min_s": 28, "time_max_s": 34})
+        self.assertEqual((after["time_min_s"], after["time_max_s"]), (28.0, 34.0))
+        self.assertEqual(after["ratio"], 2.4)
+
+    def test_a_get_shows_the_window_it_just_saved(self):
+        self._save({"time_min_s": 30, "time_max_s": 36})
+        body = json.loads(self.api.handler(request("GET"))["body"])
+        self.assertEqual((body["targets"]["time_min_s"],
+                          body["targets"]["time_max_s"]), (30.0, 36.0))
+
+    def test_the_merge_does_not_carry_housekeeping_attributes_back(self):
+        """A blanket merge would also carry pk, sk and updated_utc."""
+        self._save({"ratio": 2.4, "time_min_s": 30, "time_max_s": 36})
+        after = self._save({"time_min_s": 31, "time_max_s": 35})
+        for junk in ("pk", "sk", "updated_utc"):
+            self.assertNotIn(junk, after)
+
+    def test_every_target_field_survives_a_save_that_omits_it(self):
+        """Stated over TARGET_FIELDS so a new field cannot be forgotten here."""
+        self._save({"ratio": 2.4, "time_min_s": 30, "time_max_s": 36})
+        before = json.loads(self.api.handler(request("GET"))["body"])["targets"]
+        after = self._save({"ratio": 2.5})
+        for field in self.api.TARGET_FIELDS:
+            if field == "ratio":
+                continue
+            if field in before:
+                self.assertIn(field, after, "%s was dropped by a partial save" % field)
+                self.assertEqual(after[field], before[field])
