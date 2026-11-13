@@ -5,9 +5,12 @@
 
 set -e
 
-# Configuration
-STACK_NAME="la-marzocco-deployment-pipeline"
-REGION="us-west-2"
+# Configuration. readonly because these two name the stack this script updates
+# and the account it reaches: an assignment that could reach them from outside
+# would redirect the deploy, and a later edit cannot reintroduce one by accident.
+readonly STACK_NAME="la-marzocco-deployment-pipeline"
+readonly REGION="us-west-2"
+# Deliberately not readonly: honouring the caller's profile is the point.
 PROFILE="${AWS_PROFILE:-default}"
 
 # Colors for output
@@ -30,13 +33,22 @@ if [ ! -f "cloudformation/pipeline-parameters.json" ]; then
     exit 1
 fi
 
-# Load environment variables
-if [ -f ".env" ]; then
-    echo -e "${YELLOW}📋 Loading environment variables...${NC}"
-    export $(cat .env | grep -v '^#' | xargs)
+# .env is no longer read here at all. It used to be loaded with
+# 'export $(cat .env | grep -v '^#' | xargs)', which is unquoted command
+# substitution: the file's contents were word-split and glob-expanded by the
+# shell, so a line in .env could define STACK_NAME or REGION and silently
+# redirect this deploy to another stack or region, and a '*' in any value would
+# have expanded against the working directory.
+#
+# Nothing in .env is needed. The only value this script ever read from it was
+# DOMAIN_NAME, and only to print it - the domain CloudFormation actually
+# receives comes from the parameters file. Read it from there instead, so what
+# is displayed is what will be deployed.
+if command -v jq >/dev/null 2>&1; then
+    DOMAIN_NAME="$(jq -r '.[] | select(.ParameterKey=="DomainName") | .ParameterValue' \
+        cloudformation/pipeline-parameters.json)"
 else
-    echo -e "${RED}❌ Error: .env file not found. Please create it with your configuration.${NC}"
-    exit 1
+    DOMAIN_NAME="(jq not installed; see cloudformation/pipeline-parameters.json)"
 fi
 
 echo -e "${BLUE}Configuration:${NC}"
