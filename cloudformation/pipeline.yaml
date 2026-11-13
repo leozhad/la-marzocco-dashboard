@@ -420,6 +420,60 @@ Resources:
               - sts:AssumeRole
             Resource: '*'
 
+  # Ceiling for principals that are NOT Lambda functions - today just the
+  # grinder bridge, which authenticates with an X.509 certificate through IAM
+  # Roles Anywhere and therefore has no lambda:SourceFunctionArn on its
+  # requests. AppRoleBoundary denies everything without that key, by design, so
+  # a device role under it would be inert rather than merely over-restricted.
+  #
+  # The ceiling is deliberately one action on one route. A device that can only
+  # POST its own readings to one endpoint cannot read the site's data, cannot
+  # reach the espresso log table, and cannot read a secret, even if its
+  # certificate and key are taken off the device.
+  DeviceRoleBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-device-role-boundary'
+      Description: Maximum permissions any non-Lambda device role can hold
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # The device's whole job: hand its readings to the write API. The route
+          # is named rather than wildcarded, so this does not extend to the
+          # owner's route on the same API.
+          - Sid: InvokeDeviceRoute
+            Effect: Allow
+            Action: execute-api:Invoke
+            Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/*/POST/api/device'
+          # Nothing else, stated rather than implied. A boundary is already a
+          # ceiling, so these denies add no restriction today - they exist so
+          # that widening the Allow above cannot quietly reach further, which is
+          # how the log write path was briefly exposed on the Lambda boundary.
+          - Sid: NeverDataStores
+            Effect: Deny
+            Action:
+              - dynamodb:*
+              - s3:*
+              - secretsmanager:*
+              - kms:*
+              - ses:*
+              - ssm:*
+              - bedrock:*
+              - cloudfront:*
+              - route53:*
+              - acm:*
+              - logs:*
+            Resource: '*'
+          - Sid: NeverIam
+            Effect: Deny
+            Action:
+              - iam:*
+              - organizations:*
+              - account:*
+              - sts:AssumeRole
+              - rolesanywhere:*
+            Resource: '*'
+
   CloudFormationServiceRole:
     Type: AWS::IAM::Role
     Properties:
@@ -439,6 +493,7 @@ Resources:
         - !Ref DeployStoragePolicy
         - !Ref DeployDeliveryPolicy
         - !Ref DeployIamPolicy
+        - !Ref DeployDeviceIdentityPolicy
 
   # Everything the application stack's resource types need, scoped by name.
   # Every physical name in main.yaml begins with the project name, which is what
@@ -672,6 +727,12 @@ Resources:
               # failed on exactly this. The resource schema lists both, and I
               # dropped them on the incorrect reasoning that API Gateway's IAM
               # model is HTTP verbs alone.
+              #
+              # cfn-lint reports W3037 on these two, offering a valid-action list
+              # made up entirely of API Gateway *portal* operations. That list is
+              # incomplete, not a finding: granting these is what made the
+              # previously failing deploy succeed, and the authorisation error it
+              # was failing with named apigateway:TagResource by that exact name.
               - apigateway:TagResource
               - apigateway:UntagResource
             # Two forms, on purpose, because the evidence disagrees about
@@ -779,6 +840,63 @@ Resources:
               - route53:ListHostedZones
             Resource: '*'
 
+  # Roles Anywhere management, kept separate from the delivery policy, which was
+  # already at 89% of IAM's 6144-character limit for a single policy. Splitting
+  # on arrival is cheaper than discovering the limit on a deploy.
+  DeployDeviceIdentityPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-deploy-device-identity'
+      Description: Roles Anywhere management for the la-marzocco-dashboard device role
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Roles Anywhere, so the device can exchange a certificate for
+          # short-lived credentials instead of holding a static token.
+          #
+          # Trust anchors and profiles are account-level and their ids are
+          # generated at create time, so there is no id to pin in a policy
+          # written beforehand - the same shape as the CloudFront creates.
+          - Sid: DeviceIdentity
+            Effect: Allow
+            Action:
+              - rolesanywhere:CreateTrustAnchor
+              - rolesanywhere:GetTrustAnchor
+              - rolesanywhere:UpdateTrustAnchor
+              - rolesanywhere:DeleteTrustAnchor
+              - rolesanywhere:EnableTrustAnchor
+              - rolesanywhere:DisableTrustAnchor
+              - rolesanywhere:PutNotificationSettings
+              - rolesanywhere:ResetNotificationSettings
+              - rolesanywhere:CreateProfile
+              - rolesanywhere:GetProfile
+              - rolesanywhere:UpdateProfile
+              - rolesanywhere:DeleteProfile
+              - rolesanywhere:EnableProfile
+              - rolesanywhere:DisableProfile
+              - rolesanywhere:PutAttributeMapping
+              - rolesanywhere:DeleteAttributeMapping
+              - rolesanywhere:ListTagsForResource
+              - rolesanywhere:TagResource
+              - rolesanywhere:UntagResource
+            Resource: '*'
+          # The Profile handler reads the role and any session policy it
+          # references before accepting them.
+          - Sid: DeviceIdentityReads
+            Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:GetPolicy
+            Resource: '*'
+          # Roles Anywhere needs its service-linked role on first use.
+          - Sid: DeviceIdentityServiceLinkedRole
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: '*'
+            Condition:
+              StringEquals:
+                iam:AWSServiceName: rolesanywhere.amazonaws.com
+
   # IAM is separated because it is the part that could grant privilege rather
   # than merely use it. Both the roles it can touch and the managed policy it
   # can attach are pinned, and every new role must carry the boundary.
@@ -797,8 +915,14 @@ Resources:
             Action: iam:CreateRole
             Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
             Condition:
+              # Either boundary, never neither. StringEquals against a list is an
+              # OR, so this still refuses a role created with no boundary or with
+              # some other policy as its boundary - which is the property that
+              # makes the boundary meaningful at all.
               StringEquals:
-                iam:PermissionsBoundary: !Ref AppRoleBoundary
+                iam:PermissionsBoundary:
+                  - !Ref AppRoleBoundary
+                  - !Ref DeviceRoleBoundary
           - Sid: ManageStackRoles
             Effect: Allow
             Action:
@@ -823,7 +947,9 @@ Resources:
             Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/la-marzocco-dashboard-*'
             Condition:
               StringEquals:
-                iam:PermissionsBoundary: !Ref AppRoleBoundary
+                iam:PermissionsBoundary:
+                  - !Ref AppRoleBoundary
+                  - !Ref DeviceRoleBoundary
           # The one managed policy main.yaml attaches. Pinning it by ARN is what
           # stops a template change attaching AdministratorAccess instead.
           - Sid: AttachLambdaLogging
@@ -872,6 +998,9 @@ Resources:
                   - lambda.amazonaws.com
                   - events.amazonaws.com
                   - apigateway.amazonaws.com
+                  # Creating a Roles Anywhere profile passes the device role to
+                  # the service; without this the profile create is denied.
+                  - rolesanywhere.amazonaws.com
 
   # CodePipeline Service Role
   CodePipelineServiceRole:
