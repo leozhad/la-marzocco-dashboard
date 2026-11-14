@@ -500,3 +500,95 @@ class WindowTextConsistencyTest(unittest.TestCase):
                 self.assertIn(quoted, ("30-36 s", "33 s"),
                               "%s quoted %r as its target, which is neither the "
                               "window nor the aim" % (expected, quoted))
+
+
+class ObservationSkewTests(unittest.TestCase):
+    """A grind may be observed after the shot it produced.
+
+    observed_utc is when the bridge first SAW the grind, not when it happened,
+    and the bridge polls every two minutes. A shot pulled straight after
+    grinding can therefore finish before the poll that notices the grind.
+
+    These are the real numbers from the night this was found. Two shots were
+    pulled on a new bag; the advisor reported one, and said so in a caveat that
+    read as a shortage of data rather than a dropped pairing:
+
+      shot  2242  00:16:08Z  29.9 s, 35.9 g
+      grind 2242  00:16:27Z  observed 19 s "after" the shot
+    """
+
+    SHOT_2242_MS = 1794615368000      # 00:16:08Z
+    GRIND_2242 = 1794615387.0         # 00:16:27Z, 19 s later
+    SHOT_2241_MS = 1794614199000      # 23:56:39Z
+    GRIND_2241 = 1794614074.0         # 23:54:34Z, 125 s earlier
+
+    def _grind(self, utc, dose=18.0, disc=0.058, bag="new"):
+        return {"observed_utc": utc, "measured_g": dose, "target_g": 18.0,
+                "disc_mm": disc, "bag": bag}
+
+    def _shot(self, ms, secs, grams):
+        return {"time": ms, "extraction_seconds": secs, "dose_value": grams}
+
+    def test_both_real_shots_pair(self):
+        samples = advisor.join_shots(
+            [self._grind(self.GRIND_2241, 17.24), self._grind(self.GRIND_2242, 18.61)],
+            [self._shot(self.SHOT_2241_MS, 35.0, 37.0),
+             self._shot(self.SHOT_2242_MS, 29.9, 35.9)])
+        self.assertEqual(len(samples), 2,
+                         "the shot whose grind was observed late was dropped")
+        self.assertAlmostEqual(samples[1].time_s, 29.9)
+        self.assertAlmostEqual(samples[1].dose_g, 18.61)
+
+    def test_a_late_observed_grind_pairs_within_the_tolerance(self):
+        samples = advisor.join_shots(
+            [self._grind(self.SHOT_2242_MS / 1000 + 19)],
+            [self._shot(self.SHOT_2242_MS, 29.9, 35.9)])
+        self.assertEqual(len(samples), 1)
+
+    def test_a_grind_far_after_the_shot_still_does_not_pair(self):
+        """The tolerance is bounded; it is not "any grind, any time"."""
+        samples = advisor.join_shots(
+            [self._grind(self.SHOT_2242_MS / 1000 + 10 * 60)],
+            [self._shot(self.SHOT_2242_MS, 29.9, 35.9)])
+        self.assertEqual(samples, [])
+
+    def test_the_nearest_grind_wins_not_the_latest(self):
+        """With tolerance on both sides, "latest" could take the next drink's."""
+        t = self.SHOT_2242_MS / 1000
+        samples = advisor.join_shots(
+            [self._grind(t - 60, dose=18.0), self._grind(t + 100, dose=99.0)],
+            [self._shot(self.SHOT_2242_MS, 29.9, 35.9)])
+        self.assertEqual(len(samples), 1)
+        self.assertAlmostEqual(samples[0].dose_g, 18.0,
+                               msg="took the grind after the shot over the nearer one")
+
+    def test_one_grind_cannot_be_claimed_by_two_shots(self):
+        """Widening the window must not let two drinks share a dose."""
+        t = self.SHOT_2242_MS / 1000
+        samples = advisor.join_shots(
+            [self._grind(t, dose=18.0)],
+            [self._shot(self.SHOT_2242_MS, 29.9, 35.9),
+             self._shot(self.SHOT_2242_MS + 60000, 30.0, 36.0)])
+        self.assertEqual(len(samples), 1,
+                         "the same grind was paired with two shots")
+
+    def test_back_to_back_drinks_keep_their_own_grinds(self):
+        t = self.SHOT_2242_MS / 1000
+        samples = advisor.join_shots(
+            [self._grind(t - 30, dose=18.0), self._grind(t + 150, dose=20.0)],
+            [self._shot(self.SHOT_2242_MS, 29.9, 35.9),
+             self._shot(self.SHOT_2242_MS + 180000, 31.0, 40.0)])
+        self.assertEqual(len(samples), 2)
+        self.assertAlmostEqual(samples[0].dose_g, 18.0)
+        self.assertAlmostEqual(samples[1].dose_g, 20.0)
+
+    def test_a_grind_before_its_shot_is_unaffected(self):
+        samples = advisor.join_shots(
+            [self._grind(self.GRIND_2241, 17.24)],
+            [self._shot(self.SHOT_2241_MS, 35.0, 37.0)])
+        self.assertEqual(len(samples), 1)
+        self.assertAlmostEqual(samples[0].dose_g, 17.24)
+
+    def test_the_tolerance_covers_a_poll_interval_plus_a_long_shot(self):
+        """If the bridge's interval is ever raised, this is what must move."""
+        self.assertGreaterEqual(advisor.DEFAULT_OBSERVE_SKEW_S, 120 + 45)
