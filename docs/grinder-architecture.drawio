@@ -28,13 +28,13 @@
         <mxCell id="grinder" value="Mahlk&amp;#246;nig&lt;br&gt;E65S GbW" style="fontFamily=Helvetica;html=1;rounded=1;whiteSpace=wrap;verticalAlign=top;spacingTop=8;fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;fillColor=light-dark(#F5F5F5,#29333F);fillStyle=auto;strokeColor=light-dark(#666666,#D4D4D4);fontColor=light-dark(#232F3E,#F5F5F5);" vertex="1" parent="1">
           <mxGeometry as="geometry" x="30" y="180" width="140" height="120" />
         </mxCell>
-        <mxCell id="grinder-icon" value="" style="fontFamily=Helvetica;html=1;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.iot_coffee_pot;fillColor=#545B64;strokeColor=#FFFFFF;" vertex="1" parent="grinder">
+        <mxCell id="grinder-icon" value="" style="fontFamily=Helvetica;html=1;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.gear;fillColor=#545B64;strokeColor=#FFFFFF;" vertex="1" parent="grinder">
           <mxGeometry as="geometry" x="46" y="48" width="48" height="48" />
         </mxCell>
         <mxCell id="bridge" value="Raspberry Pi&lt;br&gt;bridge" style="fontFamily=Helvetica;html=1;rounded=1;whiteSpace=wrap;verticalAlign=top;spacingTop=8;fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;fillColor=light-dark(#F5F5F5,#29333F);fillStyle=auto;strokeColor=light-dark(#666666,#D4D4D4);fontColor=light-dark(#232F3E,#F5F5F5);" vertex="1" parent="1">
           <mxGeometry as="geometry" x="30" y="560" width="140" height="120" />
         </mxCell>
-        <mxCell id="bridge-icon" value="" style="fontFamily=Helvetica;html=1;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.iot_generic;fillColor=#545B64;strokeColor=#FFFFFF;" vertex="1" parent="bridge">
+        <mxCell id="bridge-icon" value="" style="fontFamily=Helvetica;html=1;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.generic;fillColor=#545B64;strokeColor=#FFFFFF;" vertex="1" parent="bridge">
           <mxGeometry as="geometry" x="46" y="48" width="48" height="48" />
         </mxCell>
         <mxCell id="browser" value="Owner's&lt;br&gt;browser" style="fontFamily=Helvetica;html=1;rounded=1;whiteSpace=wrap;verticalAlign=top;spacingTop=8;fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;fillColor=light-dark(#F5F5F5,#29333F);fillStyle=auto;strokeColor=light-dark(#666666,#D4D4D4);fontColor=light-dark(#232F3E,#F5F5F5);" vertex="1" parent="1">
@@ -129,7 +129,7 @@
         </mxCell>
         <mxCell id="grinder-bridge-label" value="read /logs,&lt;br&gt;then reset" style="fontFamily=Helvetica;edgeLabel;html=1;align=center;verticalAlign=middle;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=12;labelBackgroundColor=none;" vertex="1" connectable="0" parent="grinder-bridge">
           <mxGeometry as="geometry" relative="1" x="0" y="0">
-            <mxPoint as="offset" x="58" y="0" />
+            <mxPoint as="offset" x="66" y="-30" />
           </mxGeometry>
         </mxCell>
         <mxCell id="bridge-anchor" edge="1" parent="1" source="bridge" target="container-anchor" style="fontFamily=Helvetica;edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=light-dark(#545B64,#D4D4D4);exitX=1;exitY=0.2;entryX=0;entryY=0.5;">
@@ -141,8 +141,8 @@
           </mxGeometry>
         </mxCell>
         <mxCell id="bridge-anchor-label" value="CreateSession" style="fontFamily=Helvetica;edgeLabel;html=1;align=center;verticalAlign=middle;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=12;labelBackgroundColor=none;" vertex="1" connectable="0" parent="bridge-anchor">
-          <mxGeometry as="geometry" relative="1" x="-0.1" y="0">
-            <mxPoint as="offset" x="-48" y="0" />
+          <mxGeometry as="geometry" relative="1" x="0.42" y="0">
+            <mxPoint as="offset" x="58" y="0" />
           </mxGeometry>
         </mxCell>
         <mxCell id="anchor-sts" edge="1" parent="1" source="container-anchor" target="container-sts" style="fontFamily=Helvetica;edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=light-dark(#545B64,#D4D4D4);exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
