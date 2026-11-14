@@ -117,7 +117,7 @@ copy of itself, and could only be revoked by rotating a secret and redeploying.
 | --- | --- |
 | Trust anchor | `la-marzocco-dashboard-device-ca` — external CA, `CERTIFICATE_BUNDLE` source |
 | Profile | `la-marzocco-dashboard-device` — 900-second sessions, the API's floor |
-| Role | `la-marzocco-dashboard-device`, capped by `…-device-role-boundary` |
+| Role | `la-marzocco-dashboard-device`, capped by `la-marzocco-deployment-pipeline-device-role-boundary` — spelled out because, unlike every other name in this table, it is **not** prefixed `la-marzocco-dashboard`. The boundary belongs to the pipeline stack, not this one: `pipeline.yaml` creates it as `${AWS::StackName}-device-role-boundary` and `main.yaml` accepts only that exact ARN via `AllowedPattern`. |
 | Helper | `aws_signing_helper credential-process` on the Pi, run as a subprocess and its JSON parsed directly — deliberately *not* through an AWS SDK `credential_process` profile, so the bridge needs nothing beyond the standard library. There is no `~/.aws` on the Pi, and `ProtectHome=yes` in the unit means there could not be. |
 
 The role's trust policy requires **two** independent facts: that the request arrived
@@ -148,8 +148,19 @@ makes `StringNotEquals` evaluate *true*, turning a restriction into a grant.
 
 | Route | Authorisation | Reached via | Caller |
 | --- | --- | --- | --- |
-| `GET /api/log`, `POST /api/log` | `NONE`; owner bearer token checked in the Lambda | CloudFront | The browser |
+| `GET /api/log`, `POST /api/log` | `NONE` at the API; the Lambda requires **two** things in order — CloudFront's `x-origin-verify` secret header, then the owner token | CloudFront | The browser |
 | `POST /api/device` | `AWS_IAM` | execute-api **directly** | The bridge |
+
+The origin check runs *before* the token is looked at, and refuses if the secret is
+unreadable rather than opening — `DisableExecuteApiEndpoint` is `false`, so this gate is
+the only thing keeping the raw execute-api URL uncallable on the owner's routes. The
+three outcomes, which can be reproduced read-only:
+
+| Request | Result |
+| --- | --- |
+| direct to execute-api `/api/log` | `403 {"error":"forbidden"}` — the token is never examined |
+| via `espresso.leozh.net/api/log` | `401 {"error":"unauthorised"}` — origin accepted, token rejected |
+| via CloudFront with a viewer-supplied `x-origin-verify` | `401` — CloudFront's own value replaces the viewer's, so the header cannot be spoofed into the trusted path |
 
 The device bypasses CloudFront deliberately, and it is worth naming the real reason
 rather than the plausible one. The `/api/*` behaviour uses an origin request policy
@@ -217,7 +228,9 @@ caveats say so.
 
 ### Publication and caching
 
-Every Lambda package includes `web/` beside `lambda_function.py`. The publisher hashes static file paths and contents and uploads assets to `assets/<hash>/`. It writes an asset completion marker only after that bundle is uploaded, then publishes **JSON followed by HTML**. Older bundles remain available for previously cached pages.
+The collector's Lambda package includes `web/` beside `lambda_function.py`, and only that
+one does: `log-api-package` gets `src/log_api.py` alone, and the seven helper functions in
+`main.yaml` are inline `ZipFile` bodies. The publisher hashes static file paths and contents and uploads assets to `assets/<hash>/`. It writes an asset completion marker only after that bundle is uploaded, then publishes **JSON followed by HTML**. Older bundles remain available for previously cached pages.
 
 Static assets carry a one-year immutable browser cache header. HTML and JSON use `no-cache, must-revalidate`; CloudFront also applies the limits configured in its cache behaviors. Content comparison excludes refresh timestamps. Meaningful changes invalidate `/` and `/index.html`, `/data.json`, or both as appropriate.
 
@@ -298,6 +311,8 @@ was skipped: five modules import `yaml` to parse the CloudFormation templates, a
 `unittest` reports their absence as five import errors beside a passing count, so a
 missing `pyyaml` reads as "241 passed" when 24 tests never ran — and those 24 are
 precisely the ones the security sections above rest on. Check the count, not the word OK.
+(`pytest` is louder here: it reports the same thing as collection *errors* and aborts
+rather than carrying on, so it cannot be misread the same way.)
 
 The Python suite mocks cloud access. It covers statistics parsing, timezone grouping,
 rendering, publication order and failure handling, and — the parts the security sections
