@@ -1,0 +1,288 @@
+// Mahlkönig E65S GbW geometry, for the 3D model. Every millimetre here is from
+// Mahlkönig's own documents, not measured off a photograph or recalled, and each
+// figure carries the document it came from so a future editor can check it
+// rather than trust it.
+//
+// SOURCES
+//   DRAWING  Spare Parts List v4.0, p.2 - three dimensioned orthographic views
+//            downloads.mahlkoenig.de/Service/Mahlkoenig_E65S_Gbw_Espresso_Grinder_Spare_Parts_List.pdf
+//   BROCHURE Product Brochure, p.6 - dimensioned perspective view
+//            downloads.mahlkoenig.de/Products/Mahlkoenig_E65S_Gbw_Espresso_Grinder_Product_Brochure.pdf
+//   SHEET    Product Sheet / the product page spec table (identical values)
+//            downloads.mahlkoenig.de/Products/Mahlkoenig_E65S_GbW_Espresso_Grinder_Product_Sheet.pdf
+//
+// The model is discontinued: Mahlkönig's page now labels it "Legacy" and says
+// the grinder is no longer available. The download URLs above still resolve,
+// which is why they are recorded here rather than just cited.
+//
+// THE DEPTH DISAGREEMENT, which is real and not a transcription error. Three
+// depths appear in Mahlkönig's own material, measured to datums it never names:
+//   283 mm  SHEET and BROCHURE - taken as the body-and-tray envelope
+//   303 mm  DRAWING side elevation - probably includes something at the back
+//   320 mm  DRAWING plan view, labelled "Stellfläche / Footprint"
+// The model uses 283 as the envelope and treats 320 as installation clearance.
+// 619 vs 620 and 194 vs 195 are rounding between the drawing and the spec table.
+export const GRINDER = Object.freeze({
+  model: 'E65S GbW',
+  maker: 'Mahlkönig',
+
+  // Prefer /info's machineType over the firmware image string. The firmware
+  // reports "E65GbW" and one image serves E65 GbW, E80S and E80S GbW, so it
+  // cannot identify the chassis it is running in. /info can.
+  badge: 'E65S GbW',
+
+  // SHAPE, because the numbers below actively mislead about it. 194 x 283 is
+  // the bounding box of a ROUND body plus a round platter, not of a box: the
+  // plan view on DRAWING p.2 is two overlapping circles, the body cylinder at
+  // the rear and the drip-tray platter offset forward. Anyone building from the
+  // width and depth alone makes a rectangular slab, which is wrong.
+  //
+  //   body         vertical cylinder, constant diameter, no taper or steps
+  //   front        a flat cover panel chording off the front of the cylinder,
+  //                meeting the flanks through narrow vertical chamfer strips
+  //   shell        three parts - two foam-insulated side covers and the front
+  //                cover, with a vertical seam down each side (BROCHURE p.17)
+  //   top plate    a flat DARK anthracite disc, slightly wider than the body so
+  //                it overhangs; only its vertical rim is mirror-polished
+  //                aluminium. The bright ring in every photograph is that rim,
+  //                not the top surface.
+  //   hopper seat  a recessed circular socket in the plate centre, a bayonet
+  //                fitting: align the collar's nose with the recess, push down,
+  //                turn clockwise. The nose trips an interlock, so the grinder
+  //                will not run with the hopper absent or unlocked.
+  //   scale        grinding degree engraved into the front arc of the dark top
+  //                plate, numbered 0 to 8 with dense ticks between, a black
+  //                slider tab at each end of the arc
+  //   rim badge    none. On the E65S GbW the polished band is plain, which is
+  //                the one reliable external tell against the E65W GbS.
+  shape: Object.freeze({
+    body: 'cylinder',
+    frontPanel: 'flat chord',
+    topPlateFinish: 'dark anthracite, polished rim only',
+    hopperMount: 'bayonet, interlocked',
+    degreeScale: Object.freeze({ from: 0, to: 8 }),
+    polishedRimBadge: false,
+  }),
+
+  // THE FRONT PANEL. The display is not flush and not merely recessed: a
+  // two-step shoulder steps outward from the cylinder just below the collar,
+  // and a rectangular pod stands proud of the flat front cover. The pod carries
+  // a raised picture-frame bezel with the glossy black glass inset inside it,
+  // so there are two levels - pod proud of the body, glass sunk into the pod.
+  // Bezel and pod are matte black with the same fine texture as the front
+  // cover; there is no chrome or contrasting trim.
+  //
+  // How far the pod protrudes is NOT published and could not be measured: the
+  // orthographic views hide it, and the side elevation's 303 mm is a
+  // full-depth figure. It is an estimate in the geometry, flagged there.
+  //
+  // The glass panel is visibly LARGER than the active area, so the 88.3 mm
+  // figure sizes the picture, not the black rectangle.
+  //
+  // Three physical controls, no touchscreen. All are pale satin flat-topped
+  // round pucks that each half-overlap a bezel edge:
+  //   left, stacked   two small buttons - upper (part 23), lower (part 22)
+  //   right, larger   the Controller (part 3), a push-and-turn rotary encoder
+  //                   with a knurled chrome collar behind its flat pale face
+  // There is no dedicated start button: the upper button doubles as manual
+  // start. A Rescue button (part 24) exists but its external position could not
+  // be established, so it is not modelled.
+  //
+  // The dispensing alcove has NO mechanical switch, lever or paddle. Starting
+  // is electronic, via Portafilter Detection off the load cell - it begins when
+  // the portafilter is inserted and stops at the set weight or on removal, and
+  // up to six portafilters can be learned and mapped to recipes. So the alcove
+  // is clean metalwork with nothing to model in it.
+  front: Object.freeze({
+    pod: 'protruding, two-step shoulder',
+    glass: 'inset in a raised bezel, larger than the active area',
+    touchscreen: false,
+    buttons: 2,             // upper and lower, stacked at the left
+    encoder: true,          // the Controller, at the right - push and turn
+    portafilterSwitch: false,
+    portafilterDetection: 'load cell',
+    learnedPortafilters: 6,
+  }),
+
+  mm: Object.freeze({
+    height: 619,            // DRAWING  overall, with the standard 1200 g hopper
+    width: 194,             // DRAWING  body, front view
+    depth: 283,             // SHEET    envelope; see the note above
+    footprintDepth: 320,    // DRAWING  plan view, installation clearance
+    hopperTopDiameter: 193, // BROCHURE Ø at the top of the hopper
+    hopperTopWidth: 192,    // DRAWING  front view, agrees with the brochure Ø
+    collarTop: 363,         // DRAWING  counter to the top of the polished collar
+    bodyTop: 328,           // BROCHURE counter to the top of the front cover
+    forkTop: 162,           // DRAWING  counter to the top of the portafilter support
+    dispenseClearance: 125, // BROCHURE the only published portafilter clearance
+    displayHeight: 88.3,    // SHEET    colour display, ~3.5 in diagonal
+    burrDiameter: 65,       // SHEET    flat burrs, special steel
+
+    // Scaled off the orthographic front elevation at 2.16 px/mm, the factor
+    // fixed by the verified 162 mm callout. Reliable to a few mm, and not
+    // specifications. The check that earns them trust: the same scale puts the
+    // top of the front cover at ~324 mm, independently reproducing BROCHURE's
+    // published 328 mm. The clearance it implies, 162 - 44 = ~118 mm, is close
+    // to the published 125 but not equal, because the 125 line is drawn on a
+    // perspective view whose ticks can only be read approximately. Use 125.
+    platformTop: 44,        // derived  top of the round drip-tray platter
+    collarBandHeight: 44,   // derived  height of the polished rim band
+  }),
+
+  // The hopper the owner actually has: the 250 g short one, Mahlkönig part
+  // 700995. Mahlkönig publishes an overall grinder height only for the 1200 g
+  // configuration, so the total here is derived - the standard hopper occupies
+  // 619 - 363 = 256 mm above the collar, and this one is 114 mm, which puts the
+  // owner's grinder at roughly 363 + 114 = 477 mm rather than 619 mm.
+  //
+  // Both hoppers are CLEAR plastic truncated cones - not smoked, not tinted,
+  // not metal. The black collar, mounting neck and lid are a separate black
+  // moulding, and a grey plastic finger-guard arch spans the base inside the
+  // cone. The 1200 g hopper is a tall waisted cone whose upper third runs
+  // nearly straight-sided; this one is the same family of shape but squat.
+  //
+  // Two details that distinguish this hopper externally: the 1200 g lid carries
+  // a black vertical clip down its front face with the Mahlkönig crown and
+  // wordmark, a note-holder for recording the bean in use - the 250 g lid is a
+  // plain flat black disc with a slightly raised overhanging rim and NO clip.
+  // Both have a slide gate at the base, which externally is a bent bare-metal
+  // wire lever with a hooked end protruding from the black collar on one side,
+  // just above the polished rim band. It is the user-operated bean shut-off.
+  hopper: Object.freeze({
+    capacityG: 250,
+    partNumber: '700995',
+    standard: false,        // the 1200 g hopper is standard; 250 g and 1800 g are options
+    shape: 'truncated cone',
+    material: 'clear plastic',   // polymer not published
+    mm: Object.freeze({
+      topDiameter: 152,     // retailer/Mahlkönig part data
+      height: 114,          // ditto
+      standardAboveCollar: 256,  // DRAWING, derived: 619 - 363
+    }),
+    lidClip: false,         // the 1200 g lid has the logo clip; this one does not
+    slideGate: true,
+  }),
+
+  // THE BASE. The platter is not a drip tray - on the GbW it is the weighing
+  // scale cover (part 703300, ABS), with the load cell inside it under the
+  // portafilter support. So the weighing platform IS the visible round drum,
+  // which is worth knowing before deciding it is decorative.
+  //
+  // The removable part is the collecting tray dropped into a recess in the
+  // platter's top: a shallow D-shaped dish, flat at the rear where it abuts the
+  // body, curved at the front, held by two magnets. It has NO grate - it is a
+  // plain smooth dish with a notch at the rear where the metal apron passes.
+  //
+  // The body cylinder stands on four small black feet at its rear underside and
+  // the platter rests on the counter separately. The body does NOT sit on the
+  // platter; they are two independent contact points, which the plan view shows
+  // as two overlapping circles and the renders confirm.
+  //
+  // The three platter figures are measured off the orthographic plan view, not
+  // published. What earns them trust: 97 (body radius) + 115 (offset) + 90
+  // (platter radius) = 302 mm, reproducing the published 303 mm side-elevation
+  // depth to within a millimetre.
+  base: Object.freeze({
+    isLoadCellCover: true,
+    coverPartNumber: '703300',
+    trayShape: 'D',
+    trayMagnets: 2,
+    trayGrate: false,
+    feet: 4,
+    mm: Object.freeze({
+      platterDiameter: 180,     // derived
+      platterOffsetForward: 115,// derived, from the body-cylinder centre
+      platterProtrusion: 108,   // derived, past the body's front tangent
+    }),
+  }),
+
+  // THE DISPENSING ASSEMBLY. Three stacked polished-stainless elements, not a
+  // bare two-prong fork: a flared intake collar the portafilter's rim tucks
+  // under (part 12), the support itself with two rounded-tip forward prongs and
+  // a boxy cradle behind them (part 11), and a sloping apron plate leading down
+  // to the tray. Fixed and height-adjustable, not quick-release and not
+  // folding: two slotted screws (part 8), one each side, are loosened with a
+  // flat-head screwdriver, the support pushed up to fit the portafilter, then
+  // retightened. Set once and left.
+  //
+  // The alcove is a plain rectangular pocket with square corners cut into the
+  // front cover, top edge at 162 mm. Its width is not published.
+  //
+  // The spout (part 13) is a black anti-static moulded tongue hanging from the
+  // pod's underside with a polished metal strip along one edge, sliding in a
+  // vertical guide (part 21). It is illuminated, and it pulls downward out of
+  // its lock for cleaning.
+  dispense: Object.freeze({
+    forkMaterial: 'polished stainless steel',
+    forkProngs: 2,
+    forkRemovable: false,
+    forkAdjustScrews: 2,
+    alcove: 'rectangular pocket, square corners',
+    spoutIlluminated: true,
+    spoutRemovable: true,
+  }),
+
+  // COLOUR. Exactly two catalogued colourways, both labelled standard:
+  //   "Polished aluminum, matte black"
+  //   "Polished aluminum, matte black and white"
+  // plus "other colors on request", never catalogued. All-black is the de facto
+  // default - it is the hero image, the whole brochure and both drawings.
+  //
+  // "White" is a two-tone machine, not a white one: ONLY the cylindrical
+  // side/rear shell changes. Front cover, display pod, spout, platter, tray and
+  // hopper lid all stay matte black, and the rim stays polished aluminium.
+  // Hence the colour name naming three finishes rather than two.
+  //
+  // Three material families carry almost everything: matte fine-textured black
+  // for every body panel, mirror-polished metal for the rim band and the
+  // stainless fork, clear plastic for the hopper. The two things that look
+  // wrong if folded into those: the dark anthracite top plate (matte, but not
+  // the same black as the panels) and the pale satin button faces.
+  // The owner has the WHITE one, confirmed by the owner. So on this grinder the
+  // curved side and rear shell is white and everything else stays as the black
+  // version: a white cylinder with a black front spine running down it, not a
+  // white grinder. Do not lighten the front cover, pod, spout, platter or tray
+  // to match the shell - the official white render keeps all of them black.
+  colour: Object.freeze({
+    ways: Object.freeze(['polished aluminium + matte black',
+                         'polished aluminium + matte black and white']),
+    standard: 'polished aluminium + matte black',
+    owner: 'polished aluminium + matte black and white',
+    whiteAppliesTo: 'side and rear shell only',
+  }),
+
+  // BRANDING, and this matters for the owner's configuration specifically.
+  // The only Mahlkönig mark anywhere on the exterior is the crown and wordmark
+  // on the 1200 g hopper lid's front clip. "E65S GbW" appears nowhere outside
+  // the rating plate. The polished rim is plain.
+  //
+  // The owner has the 250 g hopper, whose lid has no clip. So this model
+  // carries NO visible branding at all. That is correct, not an omission, and
+  // it should not be "fixed" by adding a logo.
+  branding: Object.freeze({
+    onBody: false,
+    onRim: false,
+    modelNameOnExterior: false,
+    onHopperLidClip: true,      // 1200 g hopper only
+    visibleOnThisGrinder: false, // because the 250 g hopper has no clip
+  }),
+
+  kg: Object.freeze({ net: 12.2, gross: 14 }),
+
+  rpm: Object.freeze({ idle50Hz: 1400, idle60Hz: 1700 }),
+
+  // The two documents disagree and neither is obviously newer, so both are kept
+  // rather than one being picked. Nothing in the model depends on it.
+  burrLifeKg: Object.freeze({ sheet: 800, brochure: 1000 }),
+
+  // Observed range of the burr gap across 1131 recorded grinds, in millimetres.
+  // Not a specification - this is what this grinder has actually been set to,
+  // and it is what the model's gap indicator is scaled against.
+  observedGapMm: Object.freeze({ min: 0.022, max: 0.072 }),
+});
+
+// One unit is 100 mm, so the scene reads directly in decimetres and every
+// dimension above converts by a single division. The machine model uses its own
+// scale; the two are never in one scene, so they do not have to agree.
+export const MM = 0.01;
+export const u = (millimetres) => millimetres * MM;
