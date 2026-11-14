@@ -94,12 +94,19 @@
     {% if dashboard_data.features and dashboard_data.features.grinder %}
     <section id="grinder" class="panel" role="tabpanel" aria-labelledby="tab-grinder" hidden>
       <div class="grinder-layout">
+        <!-- The stage is the grid item and the sticky one; the scene inside it
+             is what goes full-screen when expanded. Keeping them separate is
+             what stops the expanded view collapsing the column it came out of,
+             which below 1000px would drop the whole page by 470px. -->
+        <div class="grinder-stage" id="grinder-stage">
         <div class="scene grinder-scene" id="grinder-model-slot">
-          <div class="scene-top"><span class="scene-label">E65S GbW · WHITE · SHORT HOPPER</span></div>
+          <div class="scene-top"><span class="scene-label">E65S GbW · WHITE · SHORT HOPPER</span><button id="grinder-expand" aria-expanded="false" aria-controls="grinder-model-slot">Expand ⤢</button></div>
+          <div class="model-modes grinder-modes" role="group" aria-label="Grinder display mode"><button data-grinder-mode="assembled" aria-pressed="true">Assembled</button><button data-grinder-mode="cutaway" aria-pressed="false">Cutaway</button><button data-grinder-mode="exploded" aria-pressed="false">Exploded</button></div>
           <div id="grinder-viewport" role="img" aria-label="Rotatable 3D model of your white Mahlkönig E65S GbW with the 250 g short hopper"><p id="grinder-model-loading">Loading your grinder…</p></div>
-          <div class="camera-tools" role="group" aria-label="Camera controls"><button data-grinder-camera="home" aria-label="Reset 3D camera" title="Reset view">⌂</button><button data-grinder-camera="front" aria-label="View the grinder from the front" title="Front view">▣</button><button data-grinder-camera="top" aria-label="View the grinder from above" title="Top view">⊤</button><button id="grinder-burrs" aria-pressed="false" aria-label="Show the burrs and the gap" title="Show the burrs">◎</button></div>
+          <div class="camera-tools" role="group" aria-label="Camera and zoom controls"><button data-grinder-camera="home" aria-label="Reset 3D camera" title="Reset view">⌂</button><button data-grinder-camera="front" aria-label="View the grinder from the front" title="Front view">▣</button><button data-grinder-camera="top" aria-label="View the grinder from above" title="Top view">⊤</button><button id="grinder-zoom-in" aria-label="Zoom in" title="Zoom in">＋</button><button id="grinder-zoom-out" aria-label="Zoom out" title="Zoom out">－</button><button id="grinder-rotate" aria-pressed="false" aria-label="Automatically rotate the grinder" title="Auto rotate">↻</button><button id="grinder-interact" aria-pressed="false">Interact with 3D</button></div>
           <p class="scene-note" id="grinder-model-hint">DRAG TO ORBIT · TAP A PART TO READ ABOUT IT</p>
-          <div class="grinder-component" aria-live="polite"><strong id="grinder-component-title">Your grinder</strong><p id="grinder-component-description">Tap the hopper, the top plate, the display, the portafilter support or the base to read what each one does.</p></div>
+          <div class="grinder-component" aria-live="polite"><strong id="grinder-component-title">Your grinder</strong><p id="grinder-component-description">Tap any part to read what it does. Switch to Cutaway or Exploded for the burrs, the motor, the chutes and the load cell.</p></div>
+        </div>
         </div>
         <div class="grinder-content">
         <section class="block grinder-advice">
@@ -165,6 +172,7 @@
             </form>
           </div>
         </aside>
+        <p class="model-fidelity grinder-fidelity">3D exterior matched to Mahlkönig&rsquo;s own dimensioned drawing and to the owner&rsquo;s photographs. <strong>The cutaway&rsquo;s internal placement is illustrative:</strong> the parts, their names and the order they stack in come from the spare-parts list, but no internal dimension is published in any Mahlkönig document, so every internal height is an estimate. The burr gap is drawn exaggerated; the figure beside it is the real one. <a href="https://downloads.mahlkoenig.de/Service/Mahlkoenig_E65S_Gbw_Espresso_Grinder_Spare_Parts_List.pdf" target="_blank" rel="noopener">Spare parts list ↗</a> · <a href="https://downloads.mahlkoenig.de/Service/Mahlkoenig_E65S_Gbw_Espresso_Grinder_Original_instruction_manual_EN.pdf" target="_blank" rel="noopener">Instruction manual ↗</a></p>
         </div>
       </div>
     </section>

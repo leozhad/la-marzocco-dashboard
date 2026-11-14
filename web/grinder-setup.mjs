@@ -6,6 +6,12 @@
 // SOURCES
 //   DRAWING  Spare Parts List v4.0, p.2 - three dimensioned orthographic views
 //            downloads.mahlkoenig.de/Service/Mahlkoenig_E65S_Gbw_Espresso_Grinder_Spare_Parts_List.pdf
+//   PARTS    the same Spare Parts List, pp.3-13 - exploded assembly diagrams and
+//            the numbered part tables. Names and part numbers only: the diagrams
+//            carry no dimensions, so nothing here takes a measurement from them.
+//   MANUAL   Original Instruction Manual EN, p.10 - "Scope of delivery", the
+//            numbered nomenclature for the burr chamber and the DDD adjuster
+//            downloads.mahlkoenig.de/Service/Mahlkoenig_E65S_Gbw_Espresso_Grinder_Original_instruction_manual_EN.pdf
 //   BROCHURE Product Brochure, p.6 - dimensioned perspective view
 //            downloads.mahlkoenig.de/Products/Mahlkoenig_E65S_Gbw_Espresso_Grinder_Product_Brochure.pdf
 //   SHEET    Product Sheet / the product page spec table (identical values)
@@ -293,6 +299,83 @@ export const GRINDER = Object.freeze({
     modelNameOnExterior: false,
     onHopperLidClip: true,      // 1200 g hopper only
     visibleOnThisGrinder: false, // because the 250 g hopper has no clip
+  }),
+
+  // THE INTERNALS, for the cutaway. Read the two halves of this block
+  // differently, because they are not equally trustworthy.
+  //
+  // WHAT IS DOCUMENTED is the parts list: which components exist, what
+  // Mahlkönig calls them, their part numbers, and the ORDER they stack in.
+  // PARTS p.6 is an exploded column and the order of that column is real -
+  // intermediate plate, fixed burr carrier, the two 65 mm burrs, the grind-size
+  // transmission ring, then the motor drive unit hanging below. PARTS p.11 is
+  // the base assembly: the load cell is a horizontal beam-type bar bolted
+  // between the portafilter mounting bracket above it and the housing base
+  // plate below, with the GbW power board standing vertically behind it and a
+  // fan beside it. MANUAL p.10 names the burr chamber from the top down:
+  // grinder lid, fixed burr in its flange, rotary burr, flapper.
+  //
+  // WHAT IS NOT DOCUMENTED is any of the heights. The parts diagrams are
+  // exploded, which deliberately destroys spacing, and no sectioned or
+  // dimensioned internal view exists in any of the four documents. Every
+  // figure in `mm` below is therefore an ESTIMATE, chosen so the documented
+  // stacking order holds inside the published exterior envelope and nothing
+  // intersects anything. They are not specifications and must not be cited as
+  // such. This follows the precedent the machine model set, whose README says
+  // "Internal placement and analog gauge needles are illustrative".
+  //
+  // The one internal figure that IS published is the burr diameter, 65 mm, and
+  // it lives in `mm.burrDiameter` above with the rest of the sourced numbers.
+  internals: Object.freeze({
+    placementIsEstimated: true,
+
+    // PARTS, with Mahlkönig's own part numbers and English descriptions.
+    parts: Object.freeze({
+      burrs: '275123',             // 65 mm special steel burrs (was 306715)
+      fixedBurrCarrier: '703323',  // Feststehender Mahlscheibenträger
+      intermediatePlate: '703322', // Zwischenplatte
+      transmission: '700720',      // Mahlgradübersetzung, grind size transmission
+      adjustRing: '703212',        // Mahlgradverstellring, komplett
+      adjustHandle: '700701',      // Mahlgradverstellgriff
+      degreeLock: '700711',        // Mahlgradverriegelung, grind size lock
+      motor: '702405',             // Antriebseinheit; one number per voltage
+      grindingChamber: '700717',   // Auslauf-Mahlgehäuse, spout grinding chamber
+      flapper: '701856',           // Silikon- und Metallflapper
+      antiVibration: '309410',     // Schwingmetallpuffer (was 700716)
+      interlockSwitch: '700712',   // Interlock-Schalter
+      dddBoard: '703321',          // DDD-Platine
+      loadCell: '703298',          // Wägezelle
+      loadCellCover: '703300',     // Abdeckung Wägezelle
+      portafilterMount: '703299',  // Siebträgeraufnahme, the weighed bracket
+      powerBoard: '703519',        // Netzteil für GbW-Einheit
+      fan: '703186',               // Lüfter mit Kabellänge "lang"
+      basePlate: '703296',         // Gehäuse-Grundplatte
+      spout: '700707',             // Entnehmbarer Edelstahlauslauf
+      displayUnit: '703002',       // Display Zentraleinheit
+    }),
+
+    // ESTIMATED, every one of them. Millimetres above the counter.
+    mm: Object.freeze({
+      intermediatePlate: 344,   // ring immediately under the top plate
+      fixedBurr: 326,           // the upper, non-rotating burr; DDD moves this one
+      rotaryBurr: 312,          // the lower burr, on the motor shaft
+      transmissionRing: 334,    // gear ring around the chamber, driven by the plate
+      chamberBottom: 272,       // underside of the grinding chamber housing
+      chamberDiameter: 128,
+      motorTop: 268,
+      motorBottom: 152,
+      motorDiameter: 86,
+      chuteOutlet: 250,         // where the grounds chute meets the spout throat
+      beanChuteTop: 352,        // the hopper socket's throat
+      dddBoard: 296,            // small PCB on the chamber's flank
+      mainBoard: 232,           // the rear panel's board, vertical
+      interlockSwitch: 340,
+      loadCell: 26,             // beam-type bar inside the platter
+      loadCellLength: 92,
+      supportColumnTop: 150,    // bracket from the load cell up to the fork
+      powerBoard: 98,           // vertical, at the rear of the base assembly
+      fan: 54,
+    }),
   }),
 
   kg: Object.freeze({ net: 12.2, gross: 14 }),
