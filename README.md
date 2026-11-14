@@ -63,9 +63,16 @@ The watchdog keeps one state record in SSM Parameter Store (`/la-marzocco-dashbo
 
 | Collector error | Cause shown | Fix shown |
 | --- | --- | --- |
-| `USER_MUST_ACCEPT_POLICY` | La Marzocco published new terms | Accept them in the La Marzocco Home app |
+| `USER_MUST_ACCEPT_POLICY` (returned as **HTTP 403**) | La Marzocco published new terms | Accept them in the La Marzocco Home app |
 | HTTP 401 | Cloud login rejected | Update the Secrets Manager secret, clear the cached installation key |
-| HTTP 429 / 5xx | Cloud rate limit or outage | Wait; the schedule retries every five minutes. If it persists for hours, lengthen the collection interval |
+| HTTP 429 / 5xx | Cloud outage, or a rate limit | Wait; the schedule retries every five minutes. If it persists for hours, lengthen the collection interval |
+
+**A 403 from this API is far more likely to be the policy prompt than a rate limit, and the
+collector's logs say so.** Every one of the 400 La Marzocco failures in the last fourteen
+days was a 403 carrying `USER_MUST_ACCEPT_POLICY`, clustered entirely on two consecutive
+days — a real outage that ended only when the terms were accepted in the app. There were
+**no rate-limit responses at all** in that window, which is worth knowing before
+diagnosing a 403 as load: check the response body before you throttle anything.
 | `Task timed out`, `AccessDenied`, `No machines found` | Mapped individually | See `KNOWN_CAUSES` in `src/feed_watchdog.py` |
 | No collector invocations | Schedule or Lambda disabled | Check the EventBridge rule |
 | Fetch of `/data.json` fails | Site not answering | Check CloudFront and the bucket |
