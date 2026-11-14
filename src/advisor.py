@@ -243,7 +243,8 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
            time_max_s: float | None = None,
            deadband_mm: float = DEFAULT_DEADBAND_MM,
            max_step_mm: float = DEFAULT_MAX_STEP_MM,
-           min_shots: int = DEFAULT_MIN_SHOTS) -> Advice:
+           min_shots: int = DEFAULT_MIN_SHOTS,
+           bag_names: dict[str, str] | None = None) -> Advice:
     """Recommend a grind change for the next shot.
 
     Two targets, from two different places:
@@ -323,7 +324,8 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
     # which is what makes a sensible step size possible on shot one of a new bag.
     if len(in_bag) < min_shots:
         caveats.append(
-            f"New bag ({bag or 'unnamed'}): position is being re-learned from "
+            f"New bag ({(bag_names or {}).get(bag) or bag or 'unnamed'}): "
+            "position is being re-learned from "
             f"{len(in_bag)} shot(s), but the step size is carried over from previous "
             "bags, so the suggested move should still be about the right size."
         )
@@ -495,6 +497,37 @@ def validate_bag(bag: dict) -> list[str]:
     if state == "active" and not bag.get("opened_utc"):
         problems.append("an active bag needs opened_utc")
     return problems
+
+
+def bag_label(bag: dict | None) -> str:
+    """How a bag should be named to a human: "Roaster Name".
+
+    The caveats used to print the bag's internal id - "New bag
+    (bag-mwepdk720zw4)" - which is the one string in the advice that nobody can
+    act on. The id is a storage key; the roaster and the name are what is
+    written on the bag sitting next to the grinder.
+
+    Falls back to whatever is present, and finally to the id, because a caveat
+    that silently drops its subject is worse than one naming an id.
+    """
+    if not isinstance(bag, dict):
+        return ""
+    roaster = (bag.get("roaster") or "").strip()
+    name = (bag.get("name") or "").strip()
+    if roaster and name:
+        return f"{roaster} {name}"
+    return name or roaster or (bag.get("id") or "")
+
+
+def bag_labels(bags: list[dict] | None) -> dict[str, str]:
+    """id -> label, for resolving a Sample's bag id back to something readable."""
+    out: dict[str, str] = {}
+    for bag in bags or []:
+        if isinstance(bag, dict) and bag.get("id"):
+            label = bag_label(bag)
+            if label:
+                out[bag["id"]] = label
+    return out
 
 
 def open_bag(bags: list[dict], bag_id: str, when: float) -> list[dict]:

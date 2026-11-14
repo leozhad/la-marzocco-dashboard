@@ -324,6 +324,8 @@ def build_section(state: dict, now: float) -> dict:
         target_yield_g=targets.get("yield_g"),
         time_min_s=targets["time_min_s"],
         time_max_s=targets["time_max_s"],
+        # So a caveat names the coffee rather than its storage key.
+        bag_names=advisor.bag_labels(bags),
     )
 
     weighed = [g for g in grinds if g.get("measured_g") and g.get("target_g")]
