@@ -409,6 +409,55 @@ import('./machine.js').then(({createMachine}) => {
   document.querySelectorAll('[data-mode],[data-camera],#rotate-model,#interact-model').forEach(button => { button.disabled = true; });
   document.querySelectorAll('.hotspot').forEach(button => { button.hidden = true; });
 });
+// Hints, one per mode. The cutaway and exploded ones say the internals are
+// illustrative because that is the moment a viewer would otherwise read them as
+// measured: the exterior is from Mahlkönig's dimensioned drawing, the insides
+// are not, and only one of those two claims survives being looked at closely.
+const GRINDER_HINTS = {
+  assembled: 'DRAG TO ORBIT · TAP A PART TO READ ABOUT IT',
+  cutaway: 'INTERNAL PLACEMENT IS ILLUSTRATIVE · GAP SHOWN EXAGGERATED',
+  exploded: 'INTERNAL PLACEMENT IS ILLUSTRATIVE · TAP A PART TO READ ABOUT IT',
+};
+// Expanding the grinder scene. The panel is lifted into a fixed overlay rather
+// than widened in place, and the stage it leaves behind keeps its height, so
+// the sticky two-column layout is untouched on return. Escape closes it and
+// focus goes back to the button that opened it, because below 1000px the scene
+// is the last thing on the page and an overlay with no way out would strand the
+// reader at the bottom of it.
+function grinderExpansion(button) {
+  const scene = document.getElementById('grinder-model-slot');
+  const backdrop = document.createElement('div');
+  backdrop.className = 'grinder-backdrop';
+  backdrop.hidden = true;
+  backdrop.setAttribute('aria-hidden', 'true');
+  // INSIDE the stage, as the scene's own sibling. position:sticky creates a
+  // stacking context - unlike relative or absolute with z-index auto - so the
+  // stage is a sealed box: a backdrop outside it cannot be ordered against the
+  // panel by z-index at all, and the first version of this put a scrim over the
+  // very panel it was meant to sit behind, swallowing every click aimed at the
+  // model. Siblings inside one context compare properly.
+  scene.before(backdrop);
+  const close = () => expand(false);
+  function expand(on) {
+    scene.classList.toggle('expanded', on);
+    document.body.classList.toggle('grinder-expanded', on);
+    backdrop.hidden = !on;
+    button.setAttribute('aria-expanded', String(on));
+    button.textContent = on ? 'Close ✕' : 'Expand ⤢';
+    // The ResizeObserver inside the model picks the new aspect up on its own;
+    // what it cannot know is that the panel grew enough to deserve a new camera
+    // distance rather than the one framed for a 316px column.
+    requestAnimationFrame(() => grinderModel?.refit());
+    // No preventScroll: on close this is what brings the panel, which below
+    // 1000px is the last thing on the page, back into view.
+    button.focus();
+  }
+  button.addEventListener('click', () => expand(button.getAttribute('aria-expanded') !== 'true'));
+  backdrop.addEventListener('click', close);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && button.getAttribute('aria-expanded') === 'true') close();
+  });
+}
 if (GRINDER) {
   import('./grinder-model.js').then(({ createGrinder }) => {
     const viewport = document.getElementById('grinder-viewport');
@@ -419,20 +468,36 @@ if (GRINDER) {
     document.querySelectorAll('[data-grinder-camera]').forEach(button => {
       button.addEventListener('click', () => grinderModel.camera(button.dataset.grinderCamera));
     });
-    const burrs = document.getElementById('grinder-burrs');
-    burrs?.addEventListener('click', () => {
-      const on = burrs.getAttribute('aria-pressed') !== 'true';
-      burrs.setAttribute('aria-pressed', String(on));
-      grinderModel.showBurrs(on);
-      set('#grinder-model-hint', on
-        ? 'GAP SHOWN EXAGGERATED · THE FIGURE IS THE REAL ONE'
-        : 'DRAG TO ORBIT · TAP A PART TO READ ABOUT IT');
+    const modes = [...document.querySelectorAll('[data-grinder-mode]')];
+    modes.forEach(button => button.addEventListener('click', () => {
+      const value = grinderModel.mode(button.dataset.grinderMode);
+      modes.forEach(other => other.setAttribute('aria-pressed', String(other.dataset.grinderMode === value)));
+      set('#grinder-model-hint', GRINDER_HINTS[value]);
+    }));
+    document.getElementById('grinder-zoom-in')
+      ?.addEventListener('click', () => grinderModel.zoom(0.78));
+    document.getElementById('grinder-zoom-out')
+      ?.addEventListener('click', () => grinderModel.zoom(1.28));
+    const rotate = document.getElementById('grinder-rotate');
+    rotate?.addEventListener('click', () => {
+      grinderModel.autoRotate = !grinderModel.autoRotate;
+      rotate.setAttribute('aria-pressed', String(grinderModel.autoRotate));
     });
+    const interact = document.getElementById('grinder-interact');
+    interact?.addEventListener('click', () => {
+      const on = interact.getAttribute('aria-pressed') !== 'true';
+      grinderModel.interactive = on;
+      interact.setAttribute('aria-pressed', String(on));
+      interact.textContent = on ? 'Done · scroll page' : 'Interact with 3D';
+    });
+    grinderModel.interactive = false;
+    grinderExpansion(document.getElementById('grinder-expand'));
   }).catch(error => {
     console.warn('Grinder 3D view unavailable:', error.message);
     set('#grinder-model-loading',
       '3D is unavailable in this browser. Your dial-in advice and grind history are still available.');
-    document.querySelectorAll('[data-grinder-camera],#grinder-burrs')
+    document.querySelectorAll('[data-grinder-camera],[data-grinder-mode],#grinder-zoom-in,'
+      + '#grinder-zoom-out,#grinder-rotate,#grinder-interact,#grinder-expand')
       .forEach(button => { button.disabled = true; });
   });
 }
@@ -441,4 +506,5 @@ window.espressoDiagnostics = () => ({
   dataTimestamp: data.timestamp, clientVersion: data.client_version, refreshing, refreshFailed,
   selectedShot: selectedTime, shotCount: data.recent_shots?.length || 0, activeTab: currentTab,
   model: model?.diagnostics() || null, matrix: matrix.diagnostics(),
+  grinderModel: grinderModel?.diagnostics() || null,
 });

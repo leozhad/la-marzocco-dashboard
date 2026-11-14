@@ -160,8 +160,50 @@
  * Sticky, so it stays beside the advice while the grind table scrolls. */
 .grinder-layout{display:grid;grid-template-columns:316px minmax(0,1fr);gap:28px;align-items:start}
 .grinder-content{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;align-items:start}
-.grinder-scene{position:sticky;top:18px;min-height:600px;border:1px solid var(--line);border-radius:7px;display:flex;flex-direction:column;overflow:hidden}
-#grinder-viewport{flex:1;min-height:430px;display:grid;place-items:center}
+/* The stage is the grid item and carries the sticky; the scene inside it is
+ * what the expand button lifts out. Separating them is what lets the scene go
+ * position:fixed without its column collapsing: the stage keeps the same
+ * min-height it had, so the two-column layout it returns to never moved. The
+ * 316px track is explicit, so above 1000px nothing reflows either way; below
+ * 1000px the single column is implicit and the stage's min-height is the only
+ * thing holding the row open. */
+.grinder-stage{position:sticky;top:18px;min-height:600px}
+.grinder-scene{min-height:600px;height:100%;border:1px solid var(--line);border-radius:7px;display:flex;flex-direction:column;overflow:hidden;background:#111d20e8}
+#grinder-viewport{flex:1;min-height:360px;display:grid;place-items:center}
+.grinder-modes{position:static;margin:11px 17px 0;align-self:flex-start;padding:3px}
+.grinder-modes button{padding:8px 9px;font-size:9px;letter-spacing:.3px}
+#grinder-expand{background:none;border:1px solid var(--line);border-radius:4px;color:var(--muted);font-size:9px;letter-spacing:.8px;padding:5px 8px;min-height:28px}
+#grinder-interact{flex:1 1 auto;min-width:98px;background:#111d20cc;border:1px solid var(--line);border-radius:4px;color:var(--muted);font-size:9px;letter-spacing:.6px;height:34px;padding:0 7px}
+#grinder-interact[aria-pressed=true]{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+/* The scrim behind the expanded panel, and a click target that closes it.
+ * No backdrop-filter: it is the obvious thing to reach for here and in software
+ * rendering it dims and blurs the whole composite, the expanded panel above it
+ * included, which is exactly backwards. A flat colour is all this needs. */
+.grinder-backdrop{position:fixed;inset:0;z-index:1;background:#050a0cea;border:0}
+/* Expanded. A fixed overlay rather than a wider grid column, because the panel
+ * needs to grow in BOTH directions: a 2.5:1 object in a 316px column is already
+ * as tall as the viewport allows, so more width alone would only add empty air
+ * either side.
+ *
+ * height:auto is load-bearing. The collapsed panel is height:100% to fill its
+ * grid cell, and on a fixed element an explicit height wins over `bottom`:
+ * left at 100% the expanded panel measured a full 900px tall however far up
+ * its bottom edge was asked to stop, which silently swallowed the mobile tab
+ * bar the narrow rule below reserves room for. */
+.grinder-scene.expanded{position:fixed;z-index:2;inset:3vh 4vw;height:auto;min-height:0;max-height:94vh;background:#111d20f7;box-shadow:0 30px 90px #0008}
+/* The z-index lives on the STAGE, not on the panel: sticky already sealed the
+ * stage into its own stacking context, so this is the only number that orders
+ * the expanded panel against the rest of the page.
+ *
+ * It has to come back off below 1000px, and the reason is worth knowing: the
+ * stage is a GRID ITEM, and z-index applies to grid items whether or not they
+ * are positioned. So this does not stop mattering when the stage goes static -
+ * it keeps raising the stage's whole 410px box above the fixed tab bar, and
+ * the tab bar stops taking taps even though it is plainly visible. */
+body.grinder-expanded .grinder-stage{z-index:60}
+.grinder-scene.expanded #grinder-viewport{min-height:0}
+.grinder-scene.expanded .grinder-component{max-width:70ch}
+body.grinder-expanded{overflow:hidden}
 #grinder-viewport canvas{display:block;max-width:100%}
 #grinder-model-loading{color:var(--muted);font-size:11px;text-align:center;padding:0 18px}
 .grinder-scene .scene-top{position:static;padding:15px 17px 0;left:auto;right:auto;top:auto}
@@ -169,8 +211,11 @@
 /* flex-direction:row is load-bearing: the base .camera-tools is a column for
  * the machine's floating overlay, and without overriding it here the four
  * buttons stack down the left edge of the panel. */
-.grinder-scene .camera-tools{position:static;padding:0 17px 11px;display:flex;flex-direction:row;gap:6px;bottom:auto;left:auto;right:auto}
+.grinder-scene .camera-tools{position:static;padding:0 17px 11px;display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;bottom:auto;left:auto;right:auto}
 .grinder-scene .camera-tools button{flex:0 0 auto;width:34px;height:34px;min-height:0;padding:0;display:grid;place-items:center;font-size:12px}
+/* The interact toggle is a labelled button, not a 34px icon: it is the one
+ * control here whose state a user has to be able to read without guessing. */
+.grinder-scene .camera-tools #grinder-interact{width:auto}
 .grinder-component{border-top:1px solid var(--line);padding:13px 17px;min-height:92px}
 .grinder-component strong{display:block;font-size:11px;letter-spacing:.3px}
 .grinder-component p{color:var(--muted);font-size:10px;line-height:1.7;margin:5px 0 0}
@@ -208,13 +253,34 @@
 .bag-form{margin-top:24px;padding-top:21px;border-top:1px solid var(--line)}
 /* Below 1280 the content grid stacks, but the model keeps its own column. */
 @media(max-width:1280px){.grinder-layout{grid-template-columns:284px minmax(0,1fr)}.grinder-content{grid-template-columns:1fr}}
+/* Spans both tracks of .grinder-content, which are EXPLICIT - the same
+ * grid-column that silently failed on .grinder-layout's implicit second row. */
+.grinder-fidelity{grid-column:1/-1;max-width:none;padding-top:4px}
 /* One column below 1000px, with the model LAST: the advice and the grind table
  * are what the tab is for, and a 600px-tall model above them would push them
  * off screen. (Last, not merely after the advice - the model is a sibling of
  * the whole content grid, so it cannot be interleaved with the blocks inside
  * it. That is the cost of nesting, and it is the right trade here.) */
-@media(max-width:1000px){.grinder-layout{grid-template-columns:1fr}.grinder-scene{position:static;order:2;min-height:470px}.advice-metrics{grid-template-columns:1fr 1fr}}
-@media(max-width:700px){.grinder-layout{gap:18px}.grinder-scene{min-height:410px}#grinder-viewport{min-height:270px}.advice-headline{font-size:26px}.grind-list th:nth-child(3),.grind-list td:nth-child(3){display:none}}
+@media(max-width:1000px){.grinder-layout{grid-template-columns:1fr}.grinder-stage{position:static;order:2;min-height:470px}.grinder-scene{min-height:470px}.advice-metrics{grid-template-columns:1fr 1fr}
+ /* The stage stops carrying the z-index here (see the note on the rule) and the
+  * panel and its scrim carry their own instead. */
+ body.grinder-expanded .grinder-stage{z-index:auto}
+ body.grinder-expanded .grinder-scene.expanded{z-index:60}
+ body.grinder-expanded .grinder-backdrop{z-index:59}}
+@media(max-width:700px){.grinder-layout{gap:18px}.grinder-stage,.grinder-scene{min-height:410px}#grinder-viewport{min-height:250px}.advice-headline{font-size:26px}.grind-list th:nth-child(3),.grind-list td:nth-child(3){display:none}
+ .grinder-modes{margin:9px 13px 0;align-self:stretch;display:flex}
+ .grinder-modes button{flex:1;padding:8px 4px}
+ .grinder-scene .camera-tools{padding:0 13px 10px}
+ /* The base rule hides .scene-note on a phone because the machine's is a
+  * floating overlay with no room. The grinder's is a static line in a static
+  * panel, and it is the only place the cutaway says its internals are
+  * illustrative, so it stays. */
+ .grinder-scene .scene-note{display:block;padding:0 13px}
+ /* Full-bleed on a phone, where 4vw of margin each side is most of the gain -
+  * but stopping short of the fixed tab bar. Covering that would leave Close as
+  * the only way off the grinder tab, on the one device with no Escape key. */
+ .grinder-scene.expanded{inset:0;bottom:calc(65px + env(safe-area-inset-bottom));max-height:none;border-radius:0}
+ .grinder-backdrop{bottom:calc(65px + env(safe-area-inset-bottom))}}
 .grinder-meta{display:grid;gap:3px;text-align:right}
 .grinder-meta small{font-size:10px;color:var(--muted)}
 #bridge-state[data-online=true]{color:var(--green)}

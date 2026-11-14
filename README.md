@@ -104,6 +104,30 @@ which is what makes a dial-in suggestion possible at all.
 
 [Editable draw.io source](docs/grinder-architecture.drawio) · [Diagram previews and regeneration](docs/diagrams.md)
 
+#### The 3D grinder, and what it does and does not claim
+
+The grinder model has the same three modes as the machine — assembled, cutaway and
+exploded — plus camera presets, zoom, auto-rotate and an "Interact with 3D" toggle
+that hands the scroll wheel to the model only when asked, since the scene sits in a
+sticky column beside a page that scrolls. Expand lifts it into a full-screen panel and
+back without disturbing that column.
+
+Two different standards of evidence are at work in it, and they should not be
+conflated. The **exterior** follows Mahlkönig's own dimensioned drawing, brochure and
+spec sheet, with every figure and its source recorded in `web/grinder-setup.mjs`; the
+handful of numbers scaled off the drawing rather than published are marked there as
+such. The **interior is illustrative**. Which parts exist, what Mahlkönig calls them,
+their part numbers and the order they stack in all come from the spare-parts list's
+exploded diagrams, but those diagrams carry no dimensions and no sectioned internal
+view is published anywhere, so every internal height is an estimate chosen to keep the
+documented stacking order inside the published exterior envelope. The cutaway says so
+on screen, and `GRINDER.internals.placementIsEstimated` says so in the data. The burr
+gap is drawn exaggerated — 0.058 mm at true scale is invisible — while the figure
+beside it is the real logged one.
+
+The hopper is drawn about three-quarters full, as the owner keeps it: a settled bed
+with a flat top, deterministically seeded so it is identical on every load.
+
 #### The device holds no long-lived credential
 
 The bridge signs each request with a device certificate through **IAM Roles Anywhere**,
