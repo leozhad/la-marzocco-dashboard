@@ -94,6 +94,33 @@ class Diagram:
                  parent="container-" + key)
 
     def actor(self, key, label, shape, x, y):
+        """A box for something outside AWS, with an icon in it.
+
+        ONLY USE ICON NAMES VERIFIED TO RENDER. The AWS4 reference lists an
+        `iot_*` set of "thing" icons - iot_coffee_pot, iot_generic,
+        iot_hardware_board and so on - and NONE of them exists in this draw.io
+        build. Named through `resIcon` they draw a filled grey rectangle;
+        named directly as a `shape` they draw an empty outlined one. The
+        grinder and the Pi rendered as blank squares twice, once each way,
+        while the browser beside them looked correct.
+
+        Verified present by rendering a probe sheet and looking at it:
+
+            users, user              people
+            internet, internet_alt1/2  cloud
+            generic                  a microchip - good for a single-board
+                                     computer
+            gear                     a cog - good for a burr grinder
+            generic_application, generic_database, generic_firewall,
+            disk, tape_storage, traditional_server, corporate_data_center,
+            iot_core, iot_device_management, iot_events, iot_analytics,
+            iot_sitewise
+
+        Verified ABSENT: every iot_* "thing" icon, iot_greengrass,
+        on_premise_server. If you need a new icon, probe it before shipping it,
+        because a missing one fails silently as a plain square rather than
+        erroring.
+        """
         self.box(key, label, x, y, 140, 120,
                  "rounded=1;whiteSpace=wrap;verticalAlign=top;spacingTop=8;"
                  "fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;"
@@ -251,8 +278,13 @@ def grinder():
     d.region("region-west", "us-west-2 \u00b7 write API, records, and dial-in advice",
              280, 420, 1000, 1080)
 
-    d.actor("grinder", "Mahlk&#246;nig<br>E65S GbW", "iot_coffee_pot", 30, 180)
-    d.actor("bridge", "Raspberry Pi<br>bridge", "iot_generic", 30, 560)
+    # gear, not an iot_ "thing" icon: those do not exist in this draw.io build
+    # and render as blank squares. A cog is also the better likeness - the
+    # grinder's whole job is a pair of geared burrs.
+    d.actor("grinder", "Mahlk&#246;nig<br>E65S GbW", "gear", 30, 180)
+    # generic renders as a microchip, which is as close to a single-board
+    # computer as this icon set gets.
+    d.actor("bridge", "Raspberry Pi<br>bridge", "generic", 30, 560)
     d.actor("browser", "Owner's<br>browser", "users", 30, 1000)
     d.text("grinder-note", "Patched firmware records the<br>burr gap with every dose.<br>"
            "Stock firmware logs the dose<br>but not the setting.",
@@ -287,9 +319,9 @@ def grinder():
               "compute", 920, 1300)
 
     d.edge("grinder-bridge", "grinder", "bridge", "read /logs,<br>then reset",
-           (.5, 1, .5, 0), label_dx=58, label_dy=0)
+           (.5, 1, .5, 0), label_dx=66, label_dy=-30)
     d.edge("bridge-anchor", "bridge", "anchor", "CreateSession",
-           (1, .2, 0, .5), [(220, 584), (220, 240)], label_pos=-.1, label_dx=-48, label_dy=0)
+           (1, .2, 0, .5), [(220, 584), (220, 240)], label_pos=.42, label_dx=58, label_dy=0)
     d.edge("anchor-sts", "anchor", "sts", "mapped attributes")
     d.edge("sts-role", "sts", "devrole", "session for role")
     d.edge("bridge-apigw", "bridge", "apigw", "SigV4 POST, straight to execute-api",
