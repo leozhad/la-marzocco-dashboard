@@ -506,9 +506,13 @@ def handler(event, _context=None):
         # No token and no distribution check on this path, and both omissions
         # are deliberate.
         #
-        # The device cannot come through CloudFront: SigV4 signs the Host header
-        # and CloudFront rewrites it to the origin domain, so every signature
-        # would arrive broken. It calls execute-api directly instead. The origin
+        # The device cannot come through CloudFront: the /api/* origin request
+        # policy forwards only Authorization and Content-Type, so x-amz-date and
+        # x-amz-content-sha256 never reach the origin and the signature cannot
+        # be reconstructed there. (SigV4 does also sign Host, and a distribution
+        # may present the origin's domain - but that part is configuration, not
+        # law, which is why the dropped headers are the reason given here.) It
+        # calls execute-api directly instead. The origin
         # secret that keeps the owner's route behind the distribution therefore
         # cannot apply here - and nothing is weakened by that, because AWS_IAM
         # is a strictly stronger check than a shared secret in a header: the

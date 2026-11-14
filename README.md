@@ -93,6 +93,10 @@ requests `/logs?*` unless `--logs-patched` says the patch is installed. Each log
 carries the grind setting in millimetres and the dose the grinder actually weighed,
 which is what makes a dial-in suggestion possible at all.
 
+![Certificate-authenticated Raspberry Pi bridge and token-authenticated browser writing to one DynamoDB table through two differently authorised API Gateway routes](generated-diagrams/grinder-architecture.png)
+
+[Editable draw.io source](docs/grinder-architecture.drawio) · [Diagram previews and regeneration](docs/diagrams.md)
+
 #### The device holds no long-lived credential
 
 The bridge signs each request with a device certificate through **IAM Roles Anywhere**,

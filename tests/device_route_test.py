@@ -4,8 +4,10 @@ POST /api/device is declared AuthorizationType: AWS_IAM, so API Gateway verifies
 a SigV4 signature from a principal holding execute-api:Invoke on that path before
 the handler runs. The handler therefore treats arrival on that route as proof of
 authentication, and skips both the bearer token and the "came via CloudFront"
-check - the latter because SigV4 signs the Host header and CloudFront rewrites
-it, so a signed request cannot come through the distribution at all.
+check - the latter because the /api/* origin request policy forwards only
+Authorization and Content-Type, so the x-amz-* headers a signature needs are
+stripped before the origin sees them and a signed request cannot usefully come
+through the distribution at all.
 
 That makes one question load-bearing: can a caller reach the device branch
 without having been authorised? These tests are mostly about that. The branch is

@@ -37,11 +37,11 @@
         <mxCell id="lm-cloud-icon" value="" style="fontFamily=Helvetica;html=1;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.internet;fillColor=#545B64;strokeColor=#FFFFFF;" vertex="1" parent="lm-cloud">
           <mxGeometry as="geometry" x="46" y="48" width="48" height="48" />
         </mxCell>
-        <mxCell id="browser-note" value="Three.js model + shot replay&lt;br&gt;Recipe doses and Matrix&lt;br&gt;preferences stay in&lt;br&gt;browser localStorage." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="30" y="530" width="190" height="100" />
+        <mxCell id="browser-note" value="Three.js model + shot replay&lt;br&gt;Matrix preference and the&lt;br&gt;fallback dry dose stay in&lt;br&gt;browser localStorage; a&lt;br&gt;paired grind overrides it." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="30" y="530" width="190" height="115" />
         </mxCell>
-        <mxCell id="machine-note" value="Linea Mini + ESP32 gateway&lt;br&gt;and Connected Scale&lt;br&gt;&lt;br&gt;Machine telemetry reaches&lt;br&gt;La Marzocco's cloud." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="30" y="700" width="190" height="125" />
+        <mxCell id="machine-note" value="Linea Mini + ESP32 gateway&lt;br&gt;and Connected Scale&lt;br&gt;&lt;br&gt;Machine telemetry reaches&lt;br&gt;La Marzocco's cloud. The&lt;br&gt;grinder does not: it has its&lt;br&gt;own path, in the grinder&lt;br&gt;diagram." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="30" y="700" width="190" height="160" />
         </mxCell>
         <mxCell id="container-dns" value="DNS" style="fontFamily=Helvetica;html=1;fillColor=light-dark(#EDE7F6,#29333F);fillStyle=auto;strokeColor=#8C4FFF;fontColor=#8C4FFF;rounded=1;arcSize=10;whiteSpace=wrap;verticalAlign=top;fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;strokeWidth=1.5;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="320" y="180" width="120" height="120" />
@@ -85,12 +85,31 @@
         <mxCell id="secret" value="Secrets Manager&lt;div&gt;&lt;i&gt;Cloud login&lt;/i&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;sketch=0;outlineConnect=0;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.secrets_manager;fillColor=#DD344C;strokeColor=#FFFFFF;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=11;fontStyle=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;labelWidth=116;whiteSpace=wrap;aspect=fixed;" vertex="1" parent="container-secret">
           <mxGeometry as="geometry" x="36" y="30" width="48" height="48" />
         </mxCell>
+        <mxCell id="container-logtable" value="Records" style="fontFamily=Helvetica;html=1;fillColor=light-dark(#E8F5E9,#29333F);fillStyle=auto;strokeColor=#3F8624;fontColor=#3F8624;rounded=1;arcSize=10;whiteSpace=wrap;verticalAlign=top;fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="320" y="880" width="120" height="120" />
+        </mxCell>
+        <mxCell id="logtable" value="Amazon DynamoDB&lt;div&gt;&lt;i&gt;Grinds, bags, targets&lt;/i&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;sketch=0;outlineConnect=0;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.dynamodb;fillColor=#3F8624;strokeColor=#FFFFFF;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=11;fontStyle=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;labelWidth=116;whiteSpace=wrap;aspect=fixed;" vertex="1" parent="container-logtable">
+          <mxGeometry as="geometry" x="36" y="30" width="48" height="48" />
+        </mxCell>
         <mxCell id="schedule-collect" edge="1" parent="1" source="container-schedule" target="container-collector" style="fontFamily=Helvetica;edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=light-dark(#545B64,#D4D4D4);exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
         <mxCell id="schedule-collect-label" value="invoke" style="fontFamily=Helvetica;edgeLabel;html=1;align=center;verticalAlign=middle;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=12;labelBackgroundColor=none;" vertex="1" connectable="0" parent="schedule-collect">
           <mxGeometry as="geometry" relative="1" x="0" y="0">
             <mxPoint as="offset" x="0" y="-12" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="collect-table" edge="1" parent="1" source="container-collector" target="container-logtable" style="fontFamily=Helvetica;edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=light-dark(#545B64,#D4D4D4);exitX=0;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="530" y="700" />
+              <mxPoint x="530" y="940" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="collect-table-label" value="read grinds, bags,&lt;br&gt;targets, past shots" style="fontFamily=Helvetica;edgeLabel;html=1;align=center;verticalAlign=middle;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=12;labelBackgroundColor=none;" vertex="1" connectable="0" parent="collect-table">
+          <mxGeometry as="geometry" relative="1" x="0.25" y="0">
+            <mxPoint as="offset" x="0" y="-20" />
           </mxGeometry>
         </mxCell>
         <mxCell id="collect-secret" edge="1" parent="1" source="container-collector" target="container-secret" style="fontFamily=Helvetica;edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=light-dark(#545B64,#D4D4D4);exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
@@ -110,8 +129,8 @@
           </mxGeometry>
         </mxCell>
         <mxCell id="collect-api-label" value="HTTPS reads" style="fontFamily=Helvetica;edgeLabel;html=1;align=center;verticalAlign=middle;fontColor=light-dark(#232F3E,#F5F5F5);fontSize=12;labelBackgroundColor=none;" vertex="1" connectable="0" parent="collect-api">
-          <mxGeometry as="geometry" relative="1" x="0.45" y="0">
-            <mxPoint as="offset" x="0" y="-12" />
+          <mxGeometry as="geometry" relative="1" x="0.8" y="0">
+            <mxPoint as="offset" x="0" y="-14" />
           </mxGeometry>
         </mxCell>
         <mxCell id="collect-site" edge="1" parent="1" source="container-collector" target="container-site" style="fontFamily=Helvetica;edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=light-dark(#545B64,#D4D4D4);exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
@@ -178,6 +197,9 @@
         </mxCell>
         <mxCell id="state-note" value="S3 state: installation key, content hashes, asset completion markers.&lt;br&gt;Site objects: index.html, data.json, assets/&amp;lt;hash&amp;gt;/*.&lt;br&gt;Collection errors leave the last published snapshot available." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="790" y="880" width="400" height="110" />
+        </mxCell>
+        <mxCell id="table-note" value="The collector only reads this table. Everything that&lt;br&gt;writes to it - the Pi bridge and the owner's browser - is&lt;br&gt;in the grinder diagram, with the identity each one uses." style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=12;fontStyle=0;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="290" y="1012" width="420" height="60" />
         </mxCell>
         <mxCell id="owner" value="Owner&lt;br&gt;e-mail inbox" style="fontFamily=Helvetica;html=1;rounded=1;whiteSpace=wrap;verticalAlign=top;spacingTop=8;fontStyle=1;fontSize=12;container=1;pointerEvents=0;collapsible=0;fillColor=light-dark(#F5F5F5,#29333F);fillStyle=auto;strokeColor=light-dark(#666666,#D4D4D4);fontColor=light-dark(#232F3E,#F5F5F5);" vertex="1" parent="1">
           <mxGeometry as="geometry" x="30" y="1340" width="140" height="120" />
@@ -315,12 +337,12 @@
           <mxGeometry as="geometry" x="1432" y="233" width="538" height="90" />
         </mxCell>
         <mxCell id="step-3" value="3" style="fontFamily=Helvetica;html=1;rounded=1;fillColor=#007CBD;strokeColor=default;strokeWidth=2;shadow=1;glass=0;fontColor=#FFFFFF;fontStyle=1;align=center;verticalAlign=middle;fontSize=16;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="361" y="932" width="28" height="28" />
+          <mxGeometry as="geometry" x="566" y="862" width="28" height="28" />
         </mxCell>
         <mxCell id="legend-badge-3" value="3" style="fontFamily=Helvetica;html=1;rounded=1;fillColor=#007CBD;strokeColor=default;strokeWidth=2;shadow=1;glass=0;fontColor=#FFFFFF;fontStyle=1;align=center;verticalAlign=middle;fontSize=22;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1380" y="351" width="40" height="38" />
         </mxCell>
-        <mxCell id="legend-copy-3" value="&lt;b&gt;Read the machine snapshot&lt;/b&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;pylamarzocco queries La Marzocco's cloud. The dashboard does not connect directly to the machine or scale.&lt;/span&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="legend-copy-3" value="&lt;b&gt;Read the machine snapshot&lt;/b&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;pylamarzocco queries La Marzocco's cloud. This collector never connects directly to the machine or the scale. The grinder is the exception and reaches the account by its own route.&lt;/span&gt;&lt;/div&gt;" style="fontFamily=Helvetica;html=1;text;whiteSpace=wrap;strokeColor=none;fillColor=none;fontColor=light-dark(#232F3E,#F5F5F5);align=left;verticalAlign=top;fontSize=14;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1432" y="351" width="538" height="90" />
         </mxCell>
         <mxCell id="step-4" value="4" style="fontFamily=Helvetica;html=1;rounded=1;fillColor=#007CBD;strokeColor=default;strokeWidth=2;shadow=1;glass=0;fontColor=#FFFFFF;fontStyle=1;align=center;verticalAlign=middle;fontSize=16;" vertex="1" parent="1">

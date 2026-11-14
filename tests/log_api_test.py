@@ -106,7 +106,9 @@ def device_request(method, body=None):
     tests used to send that token; they now arrive on the IAM-authorised route
     instead, which is the only way to be the bridge. Deliberately passing neither
     a token nor an origin header, because a signed request has neither - it goes
-    straight to execute-api, since SigV4 covers Host and CloudFront rewrites it.
+    straight to execute-api, since the /api/* origin request policy forwards only
+    Authorization and Content-Type and so strips the x-amz-* headers a signature
+    needs.
     """
     return request(method, body, token=None, origin=None,
                    route="POST /api/device")
