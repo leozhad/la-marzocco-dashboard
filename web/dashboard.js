@@ -8,6 +8,12 @@ let data = JSON.parse(document.getElementById('machine-data').textContent);
 // demand, so with the flag off the page neither contains nor fetches any of it.
 const GRINDER = Boolean(data.features?.grinder);
 const grinder = GRINDER ? await import('./grinder.mjs') : null;
+// Dynamic for the same reason grinder.mjs is: with the feature off the
+// publisher does not upload any grinder-* module, so a static import would
+// take the whole bundle down rather than degrade.
+const { GRINDER_SETUP, BRIDGE_SETUP } = GRINDER
+  ? await import('./grinder-bridge-setup.mjs')
+  : { GRINDER_SETUP: null, BRIDGE_SETUP: null };
 let selectedTime = data.recent_shots?.[0]?.time;
 let selectedComponent = 'boiler';
 let model = null;
@@ -349,6 +355,7 @@ function renderDetails() {
   set('#hardware-details', data.machine_info?.serial_number === MACHINE_SETUP.serialNumber
     ? `${MACHINE_SETUP.serialNumber}\nPantechnicon P361 tray · pre-2024\nPantechnicon walnut wood kit\nFellow Monty Demitasse · 3 oz / 90 ml\nMatte white ceramic · copper bases`
     : 'Accessory configuration has not been recorded for this machine.');
+  renderGrinderHardware();
   const notes = document.getElementById('firmware-notes');
   const opened = new Set([...notes.querySelectorAll('details[open]')].map(el => el.dataset.name));
   notes.replaceChildren();
@@ -359,6 +366,51 @@ function renderDetails() {
     details.append(summary, content); notes.append(details);
   }
 }
+// The grinder and the Pi that bridges it, beside the machine's own setup.
+//
+// Reported values come from the live snapshot and owner-confirmed ones from
+// grinder-bridge-setup.mjs. The split is deliberate: a hardcoded copy of
+// something the system reports is a lie waiting to happen, so nothing here
+// restates a number that arrives in data.json.
+function renderGrinderHardware() {
+  if (!GRINDER) return;
+  const g = data.grinder || {};
+  const kg = Number.isFinite(g.kg_ground) ? `${number(g.kg_ground)} kg ground` : null;
+  const shots = Number.isFinite(g.shots_total)
+    ? `${g.shots_total.toLocaleString()} grinds` : null;
+  const faults = (Number.isFinite(g.errors) && Number.isFinite(g.warnings))
+    ? `${g.errors} errors · ${g.warnings} warnings` : null;
+
+  set('#grinder-hardware', [
+    // Reported by the grinder itself.
+    [g.model, g.serial].filter(Boolean).join(' · ') || null,
+    (Number.isFinite(g.hw_version) || Number.isFinite(g.sw_version))
+      ? `hardware ${g.hw_version ?? '—'} · software ${g.sw_version ?? '—'}` : null,
+    shots, kg, faults,
+    // Owner-confirmed.
+    `${GRINDER_SETUP.burrs.diameterMm} mm ${GRINDER_SETUP.burrs.type}`,
+    `${GRINDER_SETUP.hopper.capacityG} g hopper · part ${GRINDER_SETUP.hopper.partNumber}`,
+    `${GRINDER_SETUP.hopper.heightMm} mm tall · ${GRINDER_SETUP.hopper.note}`,
+    GRINDER_SETUP.finish,
+    GRINDER_SETUP.firmware.what,
+    `gap ${GRINDER_SETUP.gap.observedMm} mm observed`,
+  ].filter(Boolean).join('\n'));
+
+  // Bridge health is reported; everything else about the Pi is configuration.
+  const seen = Number.isFinite(g.bridge_last_seen_utc)
+    ? `last seen ${grinder.ago(g.bridge_last_seen_utc)}` : null;
+  set('#bridge-hardware', [
+    BRIDGE_SETUP.host.board,
+    BRIDGE_SETUP.host.os,
+    BRIDGE_SETUP.radios.grinderLink,
+    BRIDGE_SETUP.radios.homeLink,
+    `polls every ${BRIDGE_SETUP.poll.intervalS} s · ${BRIDGE_SETUP.poll.note}`,
+    `${BRIDGE_SETUP.identity.method} · ${BRIDGE_SETUP.identity.detail}`,
+    BRIDGE_SETUP.identity.scope,
+    g.bridge_online === false ? 'bridge offline' : seen,
+  ].filter(Boolean).join('\n'));
+}
+
 function render() {
   const status = data.status || {};
   set('#boiler-value', number(status.coffee_boiler_temp));

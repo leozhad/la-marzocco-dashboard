@@ -88,6 +88,8 @@ class DashboardCloudClient(LaMarzoccoCloudClient):
     async def get_thing_dashboard(self, serial_number: str) -> ThingDashboardConfig:
         """Same request as the pinned client's, with one capability logged.
 
+        Logs three things, none of them a secret.
+
         `shotCounterSupported` tells whether this machine's firmware exposes the
         Bluetooth shot counter, which is the only way to get a live shot timer -
         the cloud reports a shot only after it finishes, and the weight never
@@ -100,20 +102,40 @@ class DashboardCloudClient(LaMarzoccoCloudClient):
         because the account's request budget is shared with a Home Assistant
         instance polling the same endpoint every 60 seconds.
 
-        Logged rather than published, because it is a one-time question about
-        the hardware and not a reading anyone needs on the dashboard. Remove
-        this override once the answer is written down.
+        `bleAuthToken` is logged only as present or absent, NEVER by value: it
+        is the credential a Bluetooth client presents to the machine. Whether
+        the cloud supplies one at all is the useful bit, because the documented
+        alternative is reading a QR label inside the chassis.
+
+        The firmware version is deliberately not logged here. An earlier version of
+        this guessed at `firmwareVersions` and `machineFirmwareVersion`, neither
+        of which exists on this model - the dashboard carries only
+        `requireFirmwareUpdate` and `availableFirmwareUpdate`, and the version
+        itself lives on the settings endpoint. Guessing produced a misleading
+        `firmware None` in the log, which is worse than omitting it.
+
+        Logged rather than published, because these are one-time questions
+        about the hardware and not readings anyone needs on the dashboard.
+        Remove this override once the answers are written down.
         """
         payload = await self._rest_api_call(
             url=f"{CUSTOMER_APP_URL}/things/{serial_number}/dashboard",
             method=HTTPMethod.GET,
         )
         if isinstance(payload, dict):
-            present = "shotCounterSupported" in payload
+            # NEVER log bleAuthToken's value. It is the credential that
+            # authorises a Bluetooth client to the machine, so only its
+            # presence is recorded - that is the fact worth knowing, because the
+            # alternative source is a QR label inside the chassis.
+            token = payload.get("bleAuthToken")
             logger.info(
-                "shot counter capability: present=%s value=%r (firmware %r)",
-                present, payload.get("shotCounterSupported"),
-                payload.get("firmwareVersions") or payload.get("machineFirmwareVersion"),
+                "shot counter capability: present=%s value=%r | "
+                "ble token available=%s | firmware update required=%r available=%r",
+                "shotCounterSupported" in payload,
+                payload.get("shotCounterSupported"),
+                bool(token),
+                payload.get("requireFirmwareUpdate"),
+                payload.get("availableFirmwareUpdate"),
             )
         return ThingDashboardConfig.from_dict(payload)
 
