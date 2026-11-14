@@ -1271,9 +1271,15 @@ Resources:
   # inverts all three.
   #
   # The device signs SigV4 and calls the execute-api hostname directly instead
-  # of going through CloudFront, because SigV4 covers the Host header and
-  # CloudFront rewrites it to the origin domain, so every signature would fail
-  # at the API. That is why this grants nothing on /api/log: the browser keeps
+  # of going through CloudFront. The reason is the origin request policy below:
+  # it forwards Authorization and Content-Type and nothing else, so x-amz-date
+  # and x-amz-content-sha256 are dropped before the origin sees them and the API
+  # cannot reconstruct the signature. SigV4 does also sign Host, and this
+  # distribution does present the origin's domain - but that is configuration
+  # rather than a property of the protocol (AWS ships AllViewerExceptHostHeader
+  # precisely so an API Gateway origin receives its own Host), so the stripped
+  # headers are the operative blocker and the one worth stating.
+  # That is why this grants nothing on /api/log: the browser keeps
   # its own token on the CloudFront path, and the two routes stay separate.
   #
   # Everything here is internet-reachable identity for the write API, so it

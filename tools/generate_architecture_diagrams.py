@@ -164,10 +164,13 @@ def application():
     d.region("region-west", "us-west-2 · collection, storage, and feed watchdog", 280, 580, 1000, 990)
     d.actor("browser", "Web browser", "users", 30, 380)
     d.actor("lm-cloud", "La Marzocco<br>Cloud API", "internet", 30, 860)
-    d.text("browser-note", "Three.js model + shot replay<br>Recipe doses and Matrix<br>"
-           "preferences stay in<br>browser localStorage.", 30, 530, 190, 100)
+    d.text("browser-note", "Three.js model + shot replay<br>Matrix preference and the<br>"
+           "fallback dry dose stay in<br>browser localStorage; a<br>"
+           "paired grind overrides it.", 30, 530, 190, 115)
     d.text("machine-note", "Linea Mini + ESP32 gateway<br>and Connected Scale<br><br>"
-           "Machine telemetry reaches<br>La Marzocco's cloud.", 30, 700, 190, 125)
+           "Machine telemetry reaches<br>La Marzocco's cloud. The<br>"
+           "grinder does not: it has its<br>own path, in the grinder<br>"
+           "diagram.", 30, 700, 190, 160)
     d.service("dns", "DNS", "Amazon Route 53", "Domain alias", "route_53", "network", 320, 180)
     d.service("cert", "TLS certificate", "ACM", "us-east-1", "certificate_manager_3", "security", 920, 180)
     d.service("cdn", "Delivery", "Amazon CloudFront", "HTTPS + OAC", "cloudfront", "network", 620, 380)
@@ -175,11 +178,14 @@ def application():
     d.service("collector", "Compute", "AWS Lambda", "Collect + render", "lambda", "compute", 620, 640)
     d.service("site", "Storage", "Amazon S3", "Site + state", "s3", "storage", 920, 640)
     d.service("secret", "Credentials", "Secrets Manager", "Cloud login", "secrets_manager", "security", 620, 880)
+    d.service("logtable", "Records", "Amazon DynamoDB", "Grinds, bags, targets", "dynamodb", "storage", 320, 880)
     d.edge("schedule-collect", "schedule", "collector", "invoke")
+    d.edge("collect-table", "collector", "logtable", "read grinds, bags,<br>targets, past shots",
+           (0, .5, 1, .5), [(530, 700), (530, 940)], label_pos=.25, label_dx=0, label_dy=-20)
     d.edge("collect-secret", "collector", "secret", "read credentials", (.5, 1, .5, 0),
            label_dx=58, label_dy=0)
     d.edge("collect-api", "collector", "lm-cloud", "HTTPS reads", (0, .85, 1, .5),
-           [(580, 742), (580, 920)], label_pos=.45)
+           [(580, 742), (580, 920)], label_pos=.8, label_dy=-14)
     d.edge("collect-site", "collector", "site", "assets → JSON → HTML")
     d.edge("dns-browser", "dns", "browser", "DNS lookup / alias", (0, .5, .5, 0),
            [(100, 240)], label_pos=-.2)
@@ -194,6 +200,10 @@ def application():
            "Site objects: index.html, data.json, assets/&lt;hash&gt;/*.<br>"
            "Collection errors leave the last published snapshot available.",
            790, 880, 400, 110)
+    d.text("table-note", "The collector only reads this table. Everything that<br>"
+           "writes to it - the Pi bridge and the owner's browser - is<br>"
+           "in the grinder diagram, with the identity each one uses.",
+           290, 1012, 420, 60, size=12)
     d.actor("owner", "Owner<br>e-mail inbox", "user", 30, 1340)
     d.service("watch-schedule", "Schedule", "Amazon EventBridge", "Every 15 minutes", "eventbridge", "integration", 320, 1100)
     d.service("watchdog", "Monitoring", "AWS Lambda", "Feed watchdog", "lambda", "compute", 620, 1100)
@@ -217,7 +227,7 @@ def application():
     steps = [
         ("Collect on a schedule", "EventBridge invokes the Python 3.12 collector every five minutes.", 516, 712),
         ("Authenticate the collector", "Lambda reads the cloud login from Secrets Manager and reuses the installation key stored in S3.", 640, 806),
-        ("Read the machine snapshot", "pylamarzocco queries La Marzocco's cloud. The dashboard does not connect directly to the machine or scale.", 361, 932),
+        ("Read the machine snapshot", "pylamarzocco queries La Marzocco's cloud. This collector never connects directly to the machine or the scale. The grinder is the exception and reaches the account by its own route.", 566, 862),
         ("Publish a complete frontend", "Upload hashed assets first, then data.json, then index.html. Reuse existing asset bundles on later refreshes.", 816, 712),
         ("Resolve the public domain", "Route 53 points espresso.leozh.net to CloudFront. DNS is separate from the HTTP request path.", 196, 252),
         ("Provide HTTPS", "CloudFront uses an ACM certificate issued in us-east-1. The collection workload runs in us-west-2.", 816, 350),
@@ -231,6 +241,118 @@ def application():
     ]
     for n, (title, desc, x, y) in enumerate(steps, 1):
         d.step(n, title, desc, x, y, 115 + (n - 1) * 118)
+    d.save()
+
+
+def grinder():
+    d = Diagram("grinder-architecture", "Grinder records and the write API",
+                "Certificate-authenticated bridge \u00b7 two routes authorised differently \u00b7 "
+                "dial-in advice from paired records", 1560)
+    d.region("region-west", "us-west-2 \u00b7 write API, records, and dial-in advice",
+             280, 420, 1000, 1080)
+
+    d.actor("grinder", "Mahlk&#246;nig<br>E65S GbW", "iot_coffee_pot", 30, 180)
+    d.actor("bridge", "Raspberry Pi<br>bridge", "iot_generic", 30, 560)
+    d.actor("browser", "Owner's<br>browser", "users", 30, 1000)
+    d.text("grinder-note", "Patched firmware records the<br>burr gap with every dose.<br>"
+           "Stock firmware logs the dose<br>but not the setting.",
+           30, 312, 210, 100, size=12)
+    d.text("bridge-note", "Holds an X.509 key and no<br>long-lived credential. The key<br>"
+           "was generated on the Pi; the<br>signing CA is kept offline.",
+           30, 692, 210, 100, size=12)
+    d.text("browser-note", "Cannot sign SigV4 without AWS<br>credentials, so it keeps a<br>"
+           "bearer token in localStorage<br>and goes through CloudFront.",
+           30, 1132, 210, 100, size=12)
+
+    d.service("anchor", "Device identity", "IAM Roles Anywhere", "Trust anchor + profile",
+              "identity_access_management_iam_roles_anywhere", "security", 320, 180)
+    d.service("sts", "Credentials", "AWS STS", "15-minute session", "sts", "security", 620, 180)
+    d.service("devrole", "Authorisation", "IAM role", "One route only",
+              "identity_and_access_management", "security", 920, 180)
+    d.service("token", "Owner token", "Secrets Manager", "Checked in the function",
+              "secrets_manager", "security", 320, 480)
+    d.service("apigw", "Write API", "API Gateway HTTP", "POST /api/device", "api_gateway",
+              "network", 620, 480)
+    d.service("alarms", "Monitoring", "CloudWatch alarms", "Write failures", "cloudwatch_2",
+              "management", 920, 480)
+    d.service("sns", "Alerts", "Amazon SNS", "Owner topic", "sns", "integration", 920, 700)
+    d.service("logfn", "Validation", "AWS Lambda", "Scope + field checks", "lambda",
+              "compute", 620, 760)
+    d.service("cdn", "Delivery", "Amazon CloudFront", "/api/log behaviour", "cloudfront",
+              "network", 320, 1040)
+    d.service("table", "Records", "Amazon DynamoDB", "One table, four prefixes", "dynamodb",
+              "storage", 620, 1040)
+    d.service("site", "Published", "Amazon S3", "data.json snapshot", "s3", "storage", 620, 1300)
+    d.service("collector", "Advice", "AWS Lambda", "Collector + advisor", "lambda",
+              "compute", 920, 1300)
+
+    d.edge("grinder-bridge", "grinder", "bridge", "read /logs,<br>then reset",
+           (.5, 1, .5, 0), label_dx=58, label_dy=0)
+    d.edge("bridge-anchor", "bridge", "anchor", "CreateSession",
+           (1, .2, 0, .5), [(220, 584), (220, 240)], label_pos=-.1, label_dx=-48, label_dy=0)
+    d.edge("anchor-sts", "anchor", "sts", "mapped attributes")
+    d.edge("sts-role", "sts", "devrole", "session for role")
+    d.edge("bridge-apigw", "bridge", "apigw", "SigV4 POST, straight to execute-api",
+           (1, .5, 0, .5), [(500, 620), (500, 540)], label_pos=.1, label_dy=-14)
+    d.edge("browser-cdn", "browser", "cdn", "bearer token",
+           (1, .5, 0, .5), [(245, 1060), (245, 1100)], label_pos=.4, label_dy=-14)
+    d.edge("cdn-apigw", "cdn", "apigw", "/api/log \u00b7 origin secret",
+           (1, .5, 0, .6), [(520, 1100), (520, 552)], label_pos=-.55, label_dy=-14)
+    d.edge("apigw-logfn", "apigw", "logfn", "AWS_IAM verified<br>before the function runs",
+           (.5, 1, .5, 0), label_dx=78, label_dy=0)
+    d.edge("logfn-token", "logfn", "token", "read owner token",
+           (0, .5, 1, .5), [(560, 820), (560, 540)], label_pos=.3, label_dy=-14)
+    d.edge("logfn-alarms", "logfn", "alarms", "errors and 5xx",
+           (1, .5, 0, .5), [(840, 820), (840, 540)], label_pos=.3, label_dy=-14)
+    d.edge("alarms-sns", "alarms", "sns", "in alarm", (.5, 1, .5, 0), label_dx=-42, label_dy=0)
+    d.edge("logfn-table", "logfn", "table", "write within scope",
+           (.5, 1, .5, 0), label_dx=70, label_dy=0)
+    d.edge("table-collector", "table", "collector", "read for publication",
+           (1, .5, .5, 0), [(980, 1100)], label_pos=-.35, label_dy=-14)
+    d.edge("collector-site", "collector", "site", "advice in data.json", (0, .5, 1, .5))
+
+    d.text("scope-note", "<b>Disjoint scopes, not ranked ones.</b> The bridge may write "
+           "<i>grinds</i> and <i>status</i>; the owner<br>may write <i>bags</i> and "
+           "<i>targets</i>. Neither set contains the other, so a stolen certificate<br>"
+           "cannot change a target and a leaked token cannot forge a grind. The function<br>"
+           "tells them apart by requestContext.routeKey, which API Gateway writes after<br>"
+           "matching a route rather than taking it from the caller.",
+           300, 1186, 560, 104, size=12)
+
+    steps = [
+        ("Weigh and record the dose",
+         "The grinder's own load cell weighs every dose. Patched firmware logs it together with the burr gap in millimetres, which stock firmware does not record.",
+         176, 200),
+        ("Read once and clear",
+         "The bridge polls /logs every two minutes and resets the buffer, so each record is read exactly once. A reset that returns an empty body is a success, not a parse error.",
+         86, 424),
+        ("Exchange a certificate for credentials",
+         "The Pi presents its client certificate to IAM Roles Anywhere, which validates it against the trust anchor's CA and asks STS for a session.",
+         236, 396),
+        ("Map the certificate to a role",
+         "The profile maps the certificate's subject CN to a session tag, and the role's trust policy requires that tag. A certificate from the same CA with another CN therefore gets nothing. The condition is written in positive form on purpose: on a dropped tag a StringNotEquals would evaluate true and turn the restriction into a grant.",
+         966, 316),
+        ("Sign the request, and skip CloudFront",
+         "The bridge signs SigV4 with the 15-minute credentials and posts straight to execute-api, because the /api/* origin request policy forwards only Authorization and Content-Type - so x-amz-date and x-amz-content-sha256 never reach the origin and the signature cannot be reconstructed there.",
+         406, 626),
+        ("Check the scope, not the caller's word",
+         "The function derives the caller from the matched route, then refuses any key outside that caller's scope. Authentication is not authorisation.",
+         686, 722),
+        ("Store the record",
+         "One table holds grinds, bags, targets and shot history under separate key prefixes, so the IAM policy can grant each writer only its own.",
+         666, 950),
+        ("Pair a grind with its shot",
+         "The collector pairs each shot with the nearest grind inside a bounded window, allowing skew in both directions because a grind can be observed after the shot it produced.",
+         966, 1182),
+        ("Publish the advice",
+         "The advisor compares measured flow against the target window and writes the suggested burr gap into data.json. The dashboard renders that; it never computes it.",
+         786, 1268),
+        ("Alert on write failures",
+         "Alarms on the function's errors and the API's 5xx responses notify the owner's SNS topic, so a bridge that quietly stops being able to write gets noticed.",
+         966, 636),
+    ]
+    for n, (title, desc, x, y) in enumerate(steps, 1):
+        d.step(n, title, desc, x, y, 115 + (n - 1) * 128)
     d.save()
 
 
@@ -322,5 +444,6 @@ def github_pipeline():
 
 if __name__ == "__main__":
     application()
+    grinder()
     release()
     github_pipeline()

@@ -396,7 +396,7 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
     #
     # Tested as a flow band rather than on the observed time, which is the
     # correction that matters. Time alone does not say the shot was right: a
-    # 30.8 g shot in 28 s has exactly the right time and is 5 g short, and
+    # 30.8 g shot in 33 s sits dead centre of 30-36 and is 5 g short, and
     # checking the clock would have called it on target. Flow is yield over
     # time, so requiring the flow to fall between "the target weight at the slow
     # end of the window" and "the target weight at the fast end" requires both
