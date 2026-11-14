@@ -306,7 +306,42 @@ export const GRINDER = Object.freeze({
   // Observed range of the burr gap across 1131 recorded grinds, in millimetres.
   // Not a specification - this is what this grinder has actually been set to,
   // and it is what the model's gap indicator is scaled against.
+  //
+  // THIS DISAGREES WITH MAHLKÖNIG'S PUBLISHED RANGE, and the disagreement is
+  // unresolved, so here is everything known rather than a tidy conclusion.
+  //
+  //   The brochure publishes the DDD range twice: "the indication allows a
+  //   precision of 0.001 mm and ranges from 180 to 600 um", over an 80-step
+  //   scale, printed 0 to 8 with 0 the finest. It describes the figure as the
+  //   actual distance between the burrs.
+  //
+  //   This grinder indicates 0.058 mm - 58 um - which is 3.1x below that
+  //   published 180 um floor, and its finest recorded setting of 22 um is
+  //   8.2x below it. The whole observed span sits under the published range;
+  //   it does not merely overlap its bottom end.
+  //
+  //   The owner's photograph settles what the number is NOT. The screen shows
+  //   "0.058 mm" beside a burr icon, at the same moment the log held 0.058 and
+  //   the advice said "Leave the grind at 0.058 mm". So the display and the log
+  //   are the same quantity, and both are labelled mm by the machine itself.
+  //   A documentary pass proposed that the log was really the scale position
+  //   (x1000 -> 58 of 80 steps, i.e. 5.8 on the printed dial). That is ruled
+  //   out two ways: the screen says mm, and 5.8 of 8 would be near the COARSE
+  //   end, which is not where a grinder living on espresso sits.
+  //
+  //   The likeliest explanation left is the zero datum. The burr-zeroing
+  //   procedure has a technician set the slider to 0 and turn the adjustment
+  //   by ear until the burrs stop touching, and Mahlkönig ships a dedicated
+  //   DDD calibration video, so the datum is service-set and can drift. An
+  //   indication below the nominal floor is then a property of THIS machine's
+  //   calibration rather than of the model.
+  //
+  // Which is why the indicator is scaled against the observed range and not
+  // the published 180-600 um: the published range would misplace every reading
+  // this grinder has ever produced. If the machine is ever DDD-recalibrated,
+  // these numbers move and this block needs rereading.
   observedGapMm: Object.freeze({ min: 0.022, max: 0.072 }),
+  publishedDddRangeMm: Object.freeze({ min: 0.180, max: 0.600, steps: 80 }),
 });
 
 // One unit is 100 mm, so the scene reads directly in decimetres and every
