@@ -149,7 +149,31 @@
 @media(max-width:700px){.journal-list th:last-child,.journal-list td:last-child{display:none}.dose-settings input{font-size:16px}.shot-metrics .ratio{font-size:28px}}
 
 /* Grinder tab. */
-.grinder-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:28px;align-items:start}
+/* Two cells: the model, then everything else in its own nested grid. The model
+ * is deliberately NOT a third column of the content grid - `grid-row:1/-1`
+ * spans only explicit tracks, and with an implicit grid it silently fails and
+ * drops Targets underneath the model. Nesting makes the full-height column
+ * structural instead of depending on row counting.
+ *
+ * It gets the narrow column because the grinder is 194 x 477 mm, about 2.5:1:
+ * in a wide landscape panel like the machine's it would float in empty space.
+ * Sticky, so it stays beside the advice while the grind table scrolls. */
+.grinder-layout{display:grid;grid-template-columns:316px minmax(0,1fr);gap:28px;align-items:start}
+.grinder-content{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;align-items:start}
+.grinder-scene{position:sticky;top:18px;min-height:600px;border:1px solid var(--line);border-radius:7px;display:flex;flex-direction:column;overflow:hidden}
+#grinder-viewport{flex:1;min-height:430px;display:grid;place-items:center}
+#grinder-viewport canvas{display:block;max-width:100%}
+#grinder-model-loading{color:var(--muted);font-size:11px;text-align:center;padding:0 18px}
+.grinder-scene .scene-top{position:static;padding:15px 17px 0;left:auto;right:auto;top:auto}
+.grinder-scene .scene-note{position:static;padding:0 17px;margin:2px 0 11px}
+/* flex-direction:row is load-bearing: the base .camera-tools is a column for
+ * the machine's floating overlay, and without overriding it here the four
+ * buttons stack down the left edge of the panel. */
+.grinder-scene .camera-tools{position:static;padding:0 17px 11px;display:flex;flex-direction:row;gap:6px;bottom:auto;left:auto;right:auto}
+.grinder-scene .camera-tools button{flex:0 0 auto;width:34px;height:34px;min-height:0;padding:0;display:grid;place-items:center;font-size:12px}
+.grinder-component{border-top:1px solid var(--line);padding:13px 17px;min-height:92px}
+.grinder-component strong{display:block;font-size:11px;letter-spacing:.3px}
+.grinder-component p{color:var(--muted);font-size:10px;line-height:1.7;margin:5px 0 0}
 .advice-headline{font-size:31px;letter-spacing:-.9px;line-height:1.2;color:var(--accent);margin:4px 0 0}
 .advice-headline[data-status=on_target]{color:var(--green)}
 .advice-headline[data-status=need_probe],.advice-headline[data-status=insufficient_data]{color:var(--blue)}
@@ -182,8 +206,15 @@
 .bag-list small{display:block;font-size:10px;color:var(--muted);margin-top:2px}
 .bag-list button{min-height:44px;flex-shrink:0;border:1px solid var(--line);background:none;border-radius:4px;color:var(--accent);font-size:11px;padding:0 12px}
 .bag-form{margin-top:24px;padding-top:21px;border-top:1px solid var(--line)}
-@media(max-width:1000px){.grinder-layout{grid-template-columns:1fr}.advice-metrics{grid-template-columns:1fr 1fr}}
-@media(max-width:700px){.grinder-layout{gap:18px}.advice-headline{font-size:26px}.grind-list th:nth-child(3),.grind-list td:nth-child(3){display:none}}
+/* Below 1280 the content grid stacks, but the model keeps its own column. */
+@media(max-width:1280px){.grinder-layout{grid-template-columns:284px minmax(0,1fr)}.grinder-content{grid-template-columns:1fr}}
+/* One column below 1000px, with the model LAST: the advice and the grind table
+ * are what the tab is for, and a 600px-tall model above them would push them
+ * off screen. (Last, not merely after the advice - the model is a sibling of
+ * the whole content grid, so it cannot be interleaved with the blocks inside
+ * it. That is the cost of nesting, and it is the right trade here.) */
+@media(max-width:1000px){.grinder-layout{grid-template-columns:1fr}.grinder-scene{position:static;order:2;min-height:470px}.advice-metrics{grid-template-columns:1fr 1fr}}
+@media(max-width:700px){.grinder-layout{gap:18px}.grinder-scene{min-height:410px}#grinder-viewport{min-height:270px}.advice-headline{font-size:26px}.grind-list th:nth-child(3),.grind-list td:nth-child(3){display:none}}
 .grinder-meta{display:grid;gap:3px;text-align:right}
 .grinder-meta small{font-size:10px;color:var(--muted)}
 #bridge-state[data-online=true]{color:var(--green)}

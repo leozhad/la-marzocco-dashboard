@@ -42,10 +42,17 @@ export const GRINDER = Object.freeze({
   //                meeting the flanks through narrow vertical chamfer strips
   //   shell        three parts - two foam-insulated side covers and the front
   //                cover, with a vertical seam down each side (BROCHURE p.17)
-  //   top plate    a flat DARK anthracite disc, slightly wider than the body so
-  //                it overhangs; only its vertical rim is mirror-polished
-  //                aluminium. The bright ring in every photograph is that rim,
-  //                not the top surface.
+  //   top plate    a polished aluminium disc, slightly wider than the body so
+  //                it overhangs, with a polished vertical rim below it. The
+  //                WHOLE assembly is bright: top surface and rim alike.
+  //
+  //                Corrected from the owner's photographs. A documentary pass
+  //                had concluded the top surface was dark anthracite and only
+  //                the rim polished, reasoning that the bright ring in product
+  //                renders was the rim. The owner's close-ups show a
+  //                mirror-polished top face with the grind scale engraved
+  //                directly into it, and a red index triangle beside the scale.
+  //                Keep this; the renders are not a substitute for the object.
   //   hopper seat  a recessed circular socket in the plate centre, a bayonet
   //                fitting: align the collar's nose with the recess, push down,
   //                turn clockwise. The nose trips an interlock, so the grinder
@@ -58,10 +65,26 @@ export const GRINDER = Object.freeze({
   shape: Object.freeze({
     body: 'cylinder',
     frontPanel: 'flat chord',
-    topPlateFinish: 'dark anthracite, polished rim only',
+    topPlateFinish: 'polished aluminium, top face and rim alike',
     hopperMount: 'bayonet, interlocked',
     degreeScale: Object.freeze({ from: 0, to: 8 }),
     polishedRimBadge: false,
+  }),
+
+  // What the grinder's own screen shows, read off the owner's photograph. This
+  // settles a question the product renders could not: the displayed figure is
+  // the SAME quantity as the logged one. The screen read 0.058 mm at the same
+  // moment the log held 0.058 and the advice said "Leave the grind at
+  // 0.058 mm". Mahlkönig's renders show 0.181 mm, which is 2.5x the top of the
+  // owner's observed range - a marketing placeholder, not another unit or
+  // datum. So the model's gap indicator may report the logged value directly.
+  //
+  // Also: the temperature is shown in FAHRENHEIT on this machine (83 F), not
+  // Celsius as the renders suggest.
+  display: Object.freeze({
+    gapMatchesLog: true,
+    temperatureUnit: 'F',
+    layout: 'gap top, mode centre, temperature bottom, icons right',
   }),
 
   // THE FRONT PANEL. The display is not flush and not merely recessed: a
@@ -208,10 +231,15 @@ export const GRINDER = Object.freeze({
   // The alcove is a plain rectangular pocket with square corners cut into the
   // front cover, top edge at 162 mm. Its width is not published.
   //
-  // The spout (part 13) is a black anti-static moulded tongue hanging from the
-  // pod's underside with a polished metal strip along one edge, sliding in a
-  // vertical guide (part 21). It is illuminated, and it pulls downward out of
-  // its lock for cleaning.
+  // The spout (part 13) hangs from the pod's underside in a vertical guide
+  // (part 21), is illuminated, and pulls downward out of its lock for cleaning.
+  // It is POLISHED METAL, a rounded scoop - corrected from the owner's
+  // photographs, where it is plainly bright. A documentary pass had it as a
+  // black moulding with a metal strip along one edge.
+  //
+  // The intake collar is not a plain bar: it carries a pronounced semicircular
+  // ARCH cut to clear the portafilter basket, and the two prongs read as flat
+  // swept wings rather than square bars.
   dispense: Object.freeze({
     forkMaterial: 'polished stainless steel',
     forkProngs: 2,

@@ -140,12 +140,15 @@ export function createGrinder(viewport, onSelect = () => {}) {
   const mat = {
     shell: coated(0xe9ecec),      // white, and ONLY the curved side/rear shell
     panel: coated(0x15191a),      // front cover, pod, spout, platter, tray
-    topPlate: standard(0x23282a, 0.35, 0.58),
+    // Polished, top face and rim alike - corrected from the owner's photos.
+    topPlate: standard(0xc4cdce, 1, 0.1),
+    // The dark matte used for shadowed interiors and recess walls, which is
+    // what the top plate was mistakenly given.
+    cavity: standard(0x23282a, 0.2, 0.7),
     rim: standard(0xc9d2d3, 1, 0.08),   // mirror-polished aluminium
     steel: standard(0xbcc8c9, 1, 0.18), // the stainless dispensing assembly
     satin: standard(0xcdd4d2, 0.72, 0.34),
     chrome: standard(0xb0bfc0, 1, 0.16),
-    wire: standard(0xa8b2b3, 0.95, 0.3),
     grey: standard(0x6c7476, 0.1, 0.6),
     glass: new THREE.MeshPhysicalMaterial({
       color: 0x05080a, metalness: 0.2, roughness: 0.08, clearcoat: 1,
@@ -220,7 +223,7 @@ export function createGrinder(viewport, onSelect = () => {}) {
   mesh(shellGeom, mat.shell, body, [0, u(8) + bodyH / 2, 0], 'shell');
 
   // Cap the cylinder top and bottom so the open ends do not show.
-  disc(bodyR, u(3), [0, bodyTop - u(1.5), 0], mat.topPlate, body);
+  disc(bodyR, u(3), [0, bodyTop - u(1.5), 0], mat.cavity, body);
   disc(bodyR, u(3), [0, u(9.5), 0], mat.panel, body);
 
   // The shell is an open-ended single-sided surface, so without a liner the
@@ -251,7 +254,7 @@ export function createGrinder(viewport, onSelect = () => {}) {
   }
   // The back wall of the pocket, set well behind the cover face.
   box([alcoveW, alcoveTop - platterTop, u(6)],
-    [0, (alcoveTop + platterTop) / 2, frontZ - u(44)], mat.topPlate, body, 0.004, 'alcove');
+    [0, (alcoveTop + platterTop) / 2, frontZ - u(44)], mat.cavity, body, 0.004, 'alcove');
 
   // Narrow vertical chamfer strips where the flat cover meets the curved
   // flanks, which read as a lighter band in the renders.
@@ -275,7 +278,7 @@ export function createGrinder(viewport, onSelect = () => {}) {
   // sizes are not published, so these are indicative.
   for (let i = 0; i < 7; i++) {
     const louvre = box([u(74), u(5), u(3)], [0, u(70) + i * u(13), -bodyR + u(2)],
-      mat.topPlate, body, 0.004);
+      mat.cavity, body, 0.004);
     louvre.rotation.y = Math.PI;
   }
   const dial = cyl(u(13), u(15), u(12), [-bodyR + u(2), bodyTop - u(17), u(4)],
@@ -298,10 +301,10 @@ export function createGrinder(viewport, onSelect = () => {}) {
   // dense ticks between, on the front arc. Drawn into the plate's texture
   // rather than modelled, which is what an engraving at this scale reads as.
   const plateMap = texture((ctx, w, h) => {
-    ctx.fillStyle = '#23282a';
+    ctx.fillStyle = '#c4cdce';
     ctx.fillRect(0, 0, w, h);
     const cx = w / 2, cy = h / 2, r = w * 0.41;
-    ctx.strokeStyle = '#8e9a9d';
+    ctx.strokeStyle = '#3d4446';
     ctx.lineCap = 'round';
     const from = Math.PI * 0.62, to = Math.PI * 0.38;
     const steps = (GRINDER.shape.degreeScale.to - GRINDER.shape.degreeScale.from) * 10;
@@ -315,7 +318,7 @@ export function createGrinder(viewport, onSelect = () => {}) {
       ctx.lineTo(cx + Math.cos(a) * (r - len), cy - Math.sin(a) * (r - len));
       ctx.stroke();
     }
-    ctx.fillStyle = '#9aa6a9';
+    ctx.fillStyle = '#2f3537';
     ctx.font = `600 ${Math.round(w * 0.036)}px Helvetica, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -328,7 +331,7 @@ export function createGrinder(viewport, onSelect = () => {}) {
     }
   }, 1024);
   const plate = disc(collarR, u(6), [0, collarTop - u(3), 0],
-    new THREE.MeshStandardMaterial({ map: plateMap, metalness: 0.35, roughness: 0.58 }),
+    new THREE.MeshStandardMaterial({ map: plateMap, metalness: 1, roughness: 0.14 }),
     collar, 'top-plate');
   plate.rotation.y = 0;
 
@@ -341,8 +344,8 @@ export function createGrinder(viewport, onSelect = () => {}) {
   // The hopper socket: a recess in the plate centre with the bayonet keying
   // notch on the left, which is the side the manual and Prima both describe.
   const socketR = u(36);
-  disc(socketR, u(7), [0, collarTop - u(6), 0], mat.topPlate, collar);
-  box([u(7), u(8), u(9)], [-socketR + u(2), collarTop - u(4), 0], mat.topPlate, collar, 0.003);
+  disc(socketR, u(7), [0, collarTop - u(6), 0], mat.cavity, collar);
+  box([u(7), u(8), u(9)], [-socketR + u(2), collarTop - u(4), 0], mat.cavity, collar, 0.003);
 
   // ---------------------------------------------------------------------------
   // Display pod: two-step shoulder, protruding pod, bezel, inset glass
@@ -378,7 +381,7 @@ export function createGrinder(viewport, onSelect = () => {}) {
   // be re-run on demand. The layout follows the official renders: grind size at
   // the top with a burr icon, a large dose in the middle, temperature at the
   // bottom, two icons in a left column and three in a right one.
-  const screen = { gap: '0.058', dose: '18.0', temp: '28 °C' };
+  const screen = { gap: '0.058', dose: '18.0', temp: '83 °F' };
   const screenCanvas = document.createElement('canvas');
   screenCanvas.width = 1024;
   screenCanvas.height = 560;
@@ -451,11 +454,13 @@ export function createGrinder(viewport, onSelect = () => {}) {
   // A black anti-static tongue hanging from the pod's underside, with a
   // polished strip along one edge, sliding in a vertical guide. Illuminated.
   const spoutH = u(52);
-  const spout = box([u(42), spoutH, u(26)],
-    [0, podTop - podH - spoutH / 2 + u(4), frontZ + u(6)], mat.panel, spoutGroup, 0.014);
+  const spout = box([u(40), spoutH, u(26)],
+    [0, podTop - podH - spoutH / 2 + u(4), frontZ + u(6)], mat.steel, spoutGroup, 0.016);
   spout.rotation.x = -0.12;
-  box([u(44), u(5), u(4)],
-    [0, podTop - podH - spoutH + u(7), frontZ + u(16)], mat.chrome, spoutGroup, 0.002);
+  // The rounded lip at the bottom of the scoop.
+  const lip = cyl(u(20), u(20), u(26),
+    [0, podTop - podH - spoutH + u(9), frontZ + u(8)], mat.steel, spoutGroup, 28);
+  lip.rotation.x = Math.PI / 2;
   const lamp = mesh(new THREE.PlaneGeometry(u(30), u(16)), mat.glow, spoutGroup,
     [0, podTop - podH - spoutH + u(9), frontZ + u(10)]);
   lamp.rotation.x = -Math.PI / 2;
@@ -473,9 +478,22 @@ export function createGrinder(viewport, onSelect = () => {}) {
   box([alcoveW * 0.9, forkTop - platterTop - u(4), u(8)],
     [0, (forkTop + platterTop) / 2, forkZ], mat.steel, fork, 0.006, 'back-plate');
 
-  // 1. the flared intake collar the portafilter's rim tucks under
-  box([alcoveW * 0.88, u(13), u(40)],
-    [0, forkTop - u(6), forkZ + u(22)], mat.steel, fork, 0.006, 'intake');
+  // 1. the intake collar. Not a plain bar: it carries a pronounced semicircular
+  // arch cut to clear the portafilter basket, which is the most recognisable
+  // shape in the whole assembly. Built as two legs and a lintel so the arch is
+  // a real opening rather than a dark stripe.
+  const archR = alcoveW * 0.23;
+  for (const side of [-1, 1]) {
+    box([alcoveW * 0.44 - archR, u(15), u(40)],
+      [side * (archR + (alcoveW * 0.44 - archR) / 2), forkTop - u(8), forkZ + u(22)],
+      mat.steel, fork, 0.005, 'intake');
+  }
+  const arch = mesh(new THREE.TorusGeometry(archR, u(7), 10, 28, Math.PI),
+    mat.steel, fork, [0, forkTop - u(15), forkZ + u(22)], 'intake');
+  arch.rotation.x = Math.PI / 2;
+  arch.rotation.z = Math.PI;
+  box([alcoveW * 0.88, u(9), u(40)],
+    [0, forkTop - u(2), forkZ + u(22)], mat.steel, fork, 0.004, 'intake');
   for (const side of [-1, 1]) {
     const shoulder = box([u(26), u(11), u(34)],
       [side * alcoveW * 0.4, forkTop - u(12), forkZ + u(20)], mat.steel, fork, 0.006);
@@ -487,8 +505,10 @@ export function createGrinder(viewport, onSelect = () => {}) {
   box([alcoveW * 0.72, u(30), u(34)],
     [0, cradleY, forkZ + u(19)], mat.steel, fork, 0.008, 'cradle');
   for (const side of [-1, 1]) {
-    box([u(14), u(7), u(52)],
-      [side * alcoveW * 0.29, cradleY - u(13), forkZ + u(50)], mat.steel, fork, 0.01, 'prong');
+    const prong = box([u(30), u(6), u(50)],
+      [side * alcoveW * 0.33, cradleY - u(14), forkZ + u(48)], mat.steel, fork, 0.012, 'prong');
+    prong.rotation.y = side * 0.22;
+    prong.rotation.z = -side * 0.06;
   }
   // the two slotted adjustment screws, one each side, on the front face
   for (const side of [-1, 1]) {
@@ -496,7 +516,7 @@ export function createGrinder(viewport, onSelect = () => {}) {
       [side * alcoveW * 0.3, cradleY + u(4), forkZ + u(37)], mat.chrome, fork, 16);
     screw.rotation.x = Math.PI / 2;
     box([u(9), u(1.8), u(3)],
-      [side * alcoveW * 0.3, cradleY + u(4), forkZ + u(40)], mat.topPlate, fork, 0);
+      [side * alcoveW * 0.3, cradleY + u(4), forkZ + u(40)], mat.cavity, fork, 0);
   }
 
   // 3. the sloping apron leading down to the tray
@@ -515,7 +535,7 @@ export function createGrinder(viewport, onSelect = () => {}) {
   // the visible round drum.
   disc(platterR, u(mm.platformTop), [0, u(mm.platformTop) / 2, platterZ],
     mat.panel, base, 'platter');
-  disc(platterR * 0.84, u(6), [0, platterTop - u(2), platterZ], mat.topPlate, base);
+  disc(platterR * 0.84, u(6), [0, platterTop - u(2), platterZ], mat.cavity, base);
 
   // The removable part: a shallow D-shaped dish in a recess in the platter's
   // top, flat at the rear where it abuts the body, curved at the front, held by
@@ -572,16 +592,12 @@ export function createGrinder(viewport, onSelect = () => {}) {
     mat.grey, hopper, [0, collarTop + u(16), 0]);
   guard.rotation.y = Math.PI / 2;
 
-  // The slide gate, which externally is a bent bare-metal wire lever with a
-  // hooked end protruding from the black collar on one side, just above the
-  // polished rim band. The user-operated bean shut-off.
-  const gate = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(hopBotR * 0.4, collarTop + u(6), u(10)),
-    new THREE.Vector3(hopBotR + u(26), collarTop + u(9), u(16)),
-    new THREE.Vector3(hopBotR + u(40), collarTop + u(3), u(6)),
-    new THREE.Vector3(hopBotR + u(34), collarTop - u(2), -u(6)),
-  ]);
-  mesh(new THREE.TubeGeometry(gate, 24, u(2.6), 8, false), mat.wire, hopper, [0, 0, 0], 'gate');
+  // The slide gate: a flat polished metal TAB projecting from the collar on one
+  // side, the user-operated bean shut-off. Corrected from the owner's photos -
+  // a documentary pass described a bent wire lever with a hooked end, and it is
+  // a flat plate.
+  box([u(46), u(5), u(16)],
+    [hopBotR + u(18), collarTop + u(9), u(6)], mat.steel, hopper, 0.004, 'gate');
 
   // Beans, filling the cone part way. Positions are deterministic so the model
   // looks the same on every load rather than reshuffling.
@@ -605,10 +621,11 @@ export function createGrinder(viewport, onSelect = () => {}) {
   // ---------------------------------------------------------------------------
   // Scaled against the owner's own observed range rather than a published
   // adjustment range, because no published range was found. Note that
-  // Mahlkönig's renders show 0.181 mm while 1131 recorded grinds span
-  // 0.022-0.072, so the displayed figure and the logged figure may not be the
-  // same quantity. Until that is settled, this indicator reports the LOGGED
-  // value, which is the one the dial-in advice is computed from.
+  // This reports the LOGGED value, and the owner's photograph confirms that is
+  // also what the grinder's own screen shows: it read 0.058 mm at the same
+  // moment the log held 0.058 and the advice said "Leave the grind at 0.058".
+  // Mahlkönig's renders show 0.181 mm, 2.5x the top of the observed range, so
+  // that was a placeholder rather than a different quantity.
   const burrs = new THREE.Group();
   burrs.name = 'burrs';
   burrs.visible = false;
@@ -630,16 +647,16 @@ export function createGrinder(viewport, onSelect = () => {}) {
       body: 'Mahlkönig part 700995, clear plastic, roughly 152 mm across and '
         + '114 mm tall. It drops the grinder from the catalogue’s 619 mm to about '
         + '480 mm, and because it is narrower than the body it sits inside the top '
-        + 'plate rather than reaching its edge. The wire lever at its base is the '
-        + 'bean shut-off; the keying nose trips an interlock, so the grinder will '
-        + 'not run with the hopper unlocked.',
+        + 'plate rather than reaching its edge. The flat metal tab at its base is '
+        + 'the bean shut-off; the keying nose trips an interlock, so the grinder '
+        + 'will not run with the hopper unlocked.',
     },
     collar: {
       title: 'Top plate and grind scale',
-      body: 'The flat surface is dark anthracite with the grinding degree '
-        + 'engraved 0 to 8; only the vertical rim is mirror-polished aluminium. '
-        + 'On this model the rim is plain — a crown plaque there would mean an '
-        + 'E65W GbS rather than an E65S GbW.',
+      body: 'Polished aluminium throughout, top face and rim alike, with the '
+        + 'grinding degree engraved 0 to 8 directly into the bright surface and a '
+        + 'red index triangle beside it. The rim carries no badge — a crown '
+        + 'plaque there would mean an E65W GbS rather than an E65S GbW.',
     },
     display: {
       title: 'Display and controls',
@@ -650,11 +667,12 @@ export function createGrinder(viewport, onSelect = () => {}) {
     },
     fork: {
       title: 'Portafilter support',
-      body: 'Polished stainless throughout: a flared intake collar the '
-        + 'portafilter tucks under, two forward prongs on a boxy cradle, and a '
-        + 'sloping apron to the tray. Height is set once with the two slotted '
-        + 'screws and left. There is no switch or lever here — grinding starts '
-        + 'electronically when the load cell detects the portafilter.',
+      body: 'Polished stainless throughout: an intake collar with a '
+        + 'semicircular arch cut to clear the basket, two swept prongs on a '
+        + 'cradle, and a sloping apron to the tray. Height is set once with the '
+        + 'two slotted screws and left. There is no switch or lever here — '
+        + 'grinding starts electronically when the load cell detects the '
+        + 'portafilter, and it can learn up to six of them.',
     },
     scale: {
       title: 'Weighing platform',

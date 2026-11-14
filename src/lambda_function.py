@@ -48,10 +48,15 @@ def frontend_bundle():
     for path in sorted(directory.rglob("*")):
         if not path.is_file() or path.name == "index.html":
             continue
-        # With the grinder feature off, its module is not published at all, so the
+        # With the grinder feature off, none of its modules is published, so the
         # CDN holds nothing for it. The flag is fixed for the life of a deploy, so
         # this cached bundle stays consistent with the rendered page.
-        if path.name == "grinder.mjs" and not grinder_feed.feature_enabled():
+        #
+        # Matched on the "grinder" prefix rather than one filename: the tab logic
+        # (grinder.mjs) was joined by the 3D model (grinder-model.js) and its
+        # measurements (grinder-setup.mjs), and naming each one here means the
+        # next grinder module silently ships with the feature off.
+        if path.name.startswith("grinder") and not grinder_feed.feature_enabled():
             continue
         relative = path.relative_to(directory)
         if any(part.startswith(".") for part in relative.parts):

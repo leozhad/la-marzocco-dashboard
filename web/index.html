@@ -94,6 +94,14 @@
     {% if dashboard_data.features and dashboard_data.features.grinder %}
     <section id="grinder" class="panel" role="tabpanel" aria-labelledby="tab-grinder" hidden>
       <div class="grinder-layout">
+        <div class="scene grinder-scene" id="grinder-model-slot">
+          <div class="scene-top"><span class="scene-label">E65S GbW · WHITE · SHORT HOPPER</span></div>
+          <div id="grinder-viewport" role="img" aria-label="Rotatable 3D model of your white Mahlkönig E65S GbW with the 250 g short hopper"><p id="grinder-model-loading">Loading your grinder…</p></div>
+          <div class="camera-tools" role="group" aria-label="Camera controls"><button data-grinder-camera="home" aria-label="Reset 3D camera" title="Reset view">⌂</button><button data-grinder-camera="front" aria-label="View the grinder from the front" title="Front view">▣</button><button data-grinder-camera="top" aria-label="View the grinder from above" title="Top view">⊤</button><button id="grinder-burrs" aria-pressed="false" aria-label="Show the burrs and the gap" title="Show the burrs">◎</button></div>
+          <p class="scene-note" id="grinder-model-hint">DRAG TO ORBIT · TAP A PART TO READ ABOUT IT</p>
+          <div class="grinder-component" aria-live="polite"><strong id="grinder-component-title">Your grinder</strong><p id="grinder-component-description">Tap the hopper, the top plate, the display, the portafilter support or the base to read what each one does.</p></div>
+        </div>
+        <div class="grinder-content">
         <section class="block grinder-advice">
           <div class="section-head"><div><div class="kicker">Next shot</div><h2>Dialling in.</h2></div><div class="grinder-meta"><small id="grinder-stats"></small><small id="bridge-state"></small></div></div>
           <p id="advice-headline" class="advice-headline">—</p>
@@ -157,6 +165,7 @@
             </form>
           </div>
         </aside>
+        </div>
       </div>
     </section>
     {% endif %}

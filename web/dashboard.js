@@ -37,6 +37,28 @@ const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute:
 const date = value => value && Number.isFinite(new Date(value).getTime()) ? dateFormat.format(new Date(value)) : 'Not reported';
 const tabs = [...document.querySelectorAll('[data-tab]')];
 let renderGrinderTab = () => {};
+// The grinder's 3D model. Declared up here rather than beside its import
+// because render() reads it and render() is called before that import block is
+// reached - a `let` further down would still be in its temporal dead zone and
+// the first render would throw. It is kept out of grinder.mjs on purpose: that
+// module is unit tested under Node, where importing Three.js would break it.
+let grinderModel = null;
+function grinderComponent(name, detail) {
+  set('#grinder-component-title', detail?.title || '');
+  set('#grinder-component-description', detail?.body || '');
+}
+// The setting the dial-in advice is actually computed from, and the dose the
+// grinder weighed. Falls back to the newest grind record when the advisor has
+// not published a current setting.
+function grinderReadings() {
+  const g = data.grinder;
+  const latest = g?.recent_grinds?.[0];
+  return {
+    gap: Number.isFinite(g?.advice?.current_mm) ? g.advice.current_mm
+      : Number.isFinite(latest?.disc_mm) ? latest.disc_mm : null,
+    dose: Number.isFinite(latest?.dose_g) ? latest.dose_g : null,
+  };
+}
 // Grinder tab. initGrinder returns its own render fn, called from render() so the tab
 // follows every data refresh. onChange re-renders the brew log after an owner edit,
 // since opening a bag changes which beans the Beans column shows.
@@ -115,7 +137,11 @@ function showTab(name) {
     else if (name === 'inside') model.mode('cutaway');
   }
   currentTab = name;
-  set('.scene-label', name === 'inside' ? 'INSIDE THE MINI · CONNECTIVITY & BREWING' : 'THE LINEA MINI · WHITE');
+  // Scoped to the machine's own scene: set() writes to every match, and the
+  // grinder tab now has a .scene-label of its own that this would relabel
+  // "THE LINEA MINI · WHITE".
+  set('#machine-display .scene-label',
+    name === 'inside' ? 'INSIDE THE MINI · CONNECTIVITY & BREWING' : 'THE LINEA MINI · WHITE');
   model?.resize();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -342,6 +368,10 @@ function render() {
   set('#scale-state', status.scale_connected ? 'Connected Scale' : 'Disconnected');
   renderShots(); renderTrend(); renderDetails(); component(selectedComponent); freshness(); model?.update(data);
   renderGrinderTab();
+  if (grinderModel) {
+    const { gap, dose } = grinderReadings();
+    grinderModel.setGrind(gap, dose);
+  }
 }
 async function refresh() {
   if (refreshing) return;
@@ -379,6 +409,34 @@ import('./machine.js').then(({createMachine}) => {
   document.querySelectorAll('[data-mode],[data-camera],#rotate-model,#interact-model').forEach(button => { button.disabled = true; });
   document.querySelectorAll('.hotspot').forEach(button => { button.hidden = true; });
 });
+if (GRINDER) {
+  import('./grinder-model.js').then(({ createGrinder }) => {
+    const viewport = document.getElementById('grinder-viewport');
+    document.getElementById('grinder-model-loading')?.remove();
+    grinderModel = createGrinder(viewport, grinderComponent);
+    const { gap, dose } = grinderReadings();
+    grinderModel.setGrind(gap, dose);
+    document.querySelectorAll('[data-grinder-camera]').forEach(button => {
+      button.addEventListener('click', () => grinderModel.camera(button.dataset.grinderCamera));
+    });
+    const burrs = document.getElementById('grinder-burrs');
+    burrs?.addEventListener('click', () => {
+      const on = burrs.getAttribute('aria-pressed') !== 'true';
+      burrs.setAttribute('aria-pressed', String(on));
+      grinderModel.showBurrs(on);
+      set('#grinder-model-hint', on
+        ? 'GAP SHOWN EXAGGERATED · THE FIGURE IS THE REAL ONE'
+        : 'DRAG TO ORBIT · TAP A PART TO READ ABOUT IT');
+    });
+  }).catch(error => {
+    console.warn('Grinder 3D view unavailable:', error.message);
+    set('#grinder-model-loading',
+      '3D is unavailable in this browser. Your dial-in advice and grind history are still available.');
+    document.querySelectorAll('[data-grinder-camera],#grinder-burrs')
+      .forEach(button => { button.disabled = true; });
+  });
+}
+
 window.espressoDiagnostics = () => ({
   dataTimestamp: data.timestamp, clientVersion: data.client_version, refreshing, refreshFailed,
   selectedShot: selectedTime, shotCount: data.recent_shots?.length || 0, activeTab: currentTab,
