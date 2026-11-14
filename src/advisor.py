@@ -57,6 +57,19 @@ from dataclasses import dataclass, field
 
 # Pair a grind with the shot that follows it within this window.
 DEFAULT_MATCH_WINDOW_S = 15 * 60
+# ...and tolerate a grind that was OBSERVED slightly after its shot.
+#
+# observed_utc is when the bridge first saw the grind, not when it happened. The
+# bridge polls every two minutes, so a shot pulled straight after grinding can
+# finish before the poll that notices the grind: the grind is then stamped after
+# the shot it produced, and a strictly-before match drops the pair silently. That
+# is exactly what happened to a 29.9 s shot whose grind was recorded 19 seconds
+# "later", leaving the advisor reading one shot where there were two.
+#
+# Three minutes covers a 120 s poll interval plus a long shot, with margin. It is
+# deliberately smaller than the gap between two drinks made back to back, and the
+# nearest-match rule below is what keeps the two apart when it is not.
+DEFAULT_OBSERVE_SKEW_S = 3 * 60
 # Smallest grind step worth suggesting, mm. Below this, say "no change".
 DEFAULT_DEADBAND_MM = 0.002
 # Largest single suggestion, mm. Bigger moves should be made in stages.
@@ -121,24 +134,41 @@ class Advice:
 
 
 def join_shots(grinds, lm_shots, window_s: float = DEFAULT_MATCH_WINDOW_S,
-               bag_changes=()) -> list[Sample]:
-    """Pair each espresso shot with the most recent grind before it.
+               bag_changes=(), skew_s: float = DEFAULT_OBSERVE_SKEW_S) -> list[Sample]:
+    """Pair each espresso shot with the grind that produced it.
 
     `grinds` need `observed_utc`, `measured_g` and optionally `disc_mm`/`bag`.
     `lm_shots` need `time` (epoch ms), `extraction_seconds` and `dose_value` (yield).
 
     Matching uses the bridge's own arrival time, never the grinder's clock, which has
     no NTP and on the reference unit runs six hours off.
+
+    That arrival time is an observation, not the event: the bridge polls every two
+    minutes, so a grind can be first seen AFTER the shot it produced has already
+    finished. Pairing therefore allows a bounded amount of skew in both
+    directions and takes the nearest grind rather than the latest one, with each
+    grind claimable only once. Requiring the grind to be strictly earlier looks
+    like causality but is really an assumption about polling, and it silently
+    dropped shots pulled straight after grinding.
     """
     grinds = sorted((g for g in grinds if g.get("type", "grind") == "grind"),
                     key=lambda g: g["observed_utc"])
     out: list[Sample] = []
+    # A grind produces one drink, so it may not be claimed twice. Without this,
+    # widening the window to tolerate observation skew would let two shots a
+    # minute apart both attach to the same grind and double-count its dose.
+    claimed: set[int] = set()
     for shot in sorted(lm_shots, key=lambda s: s["time"]):
         t = shot["time"] / 1000.0
-        candidates = [g for g in grinds if 0 <= t - g["observed_utc"] <= window_s]
+        candidates = [(i, g) for i, g in enumerate(grinds)
+                      if i not in claimed
+                      and -skew_s <= t - g["observed_utc"] <= window_s]
         if not candidates:
             continue
-        g = candidates[-1]
+        # Nearest in time, not simply the latest. With a tolerance on both sides
+        # "latest" could reach past the shot and take the next drink's grind.
+        i, g = min(candidates, key=lambda pair: abs(t - pair[1]["observed_utc"]))
+        claimed.add(i)
         dose = g.get("measured_g") or g.get("target_g")
         if not dose or not shot.get("extraction_seconds") or not shot.get("dose_value"):
             continue
