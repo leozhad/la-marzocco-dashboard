@@ -30,7 +30,7 @@ from jinja2 import Template
 import grinder_feed
 from pylamarzocco import LaMarzoccoCloudClient
 from pylamarzocco.const import CUSTOMER_APP_URL, WidgetType
-from pylamarzocco.models import ThingStatistics
+from pylamarzocco.models import ThingDashboardConfig, ThingStatistics
 
 # Configure logging
 logger = logging.getLogger()
@@ -84,6 +84,38 @@ class DashboardCloudClient(LaMarzoccoCloudClient):
         )
         self.statistics_payload = deepcopy(payload)
         return ThingStatistics.from_dict(payload)
+
+    async def get_thing_dashboard(self, serial_number: str) -> ThingDashboardConfig:
+        """Same request as the pinned client's, with one capability logged.
+
+        `shotCounterSupported` tells whether this machine's firmware exposes the
+        Bluetooth shot counter, which is the only way to get a live shot timer -
+        the cloud reports a shot only after it finishes, and the weight never
+        leaves the machine over any channel. The field is newer than the pinned
+        pylamarzocco, so its typed model parses it away and nothing else here
+        persists the raw dashboard.
+
+        This adds NO extra cloud call: it is the same single GET the client was
+        already making, with the payload read on the way past. That matters
+        because the account's request budget is shared with a Home Assistant
+        instance polling the same endpoint every 60 seconds.
+
+        Logged rather than published, because it is a one-time question about
+        the hardware and not a reading anyone needs on the dashboard. Remove
+        this override once the answer is written down.
+        """
+        payload = await self._rest_api_call(
+            url=f"{CUSTOMER_APP_URL}/things/{serial_number}/dashboard",
+            method=HTTPMethod.GET,
+        )
+        if isinstance(payload, dict):
+            present = "shotCounterSupported" in payload
+            logger.info(
+                "shot counter capability: present=%s value=%r (firmware %r)",
+                present, payload.get("shotCounterSupported"),
+                payload.get("firmwareVersions") or payload.get("machineFirmwareVersion"),
+            )
+        return ThingDashboardConfig.from_dict(payload)
 
 
 def extract_statistics(statistics: ThingStatistics, payload: Dict[str, Any]) -> Dict[str, Any]:
