@@ -8,10 +8,14 @@ phases:
     commands:
       - echo "Installing build dependencies..."
       - pip install --upgrade pip
-      # Test-only dependency, installed outside the Lambda package on purpose so
-      # it is not zipped into the function. Used by
-      # tests/parameter_constraint_test.py to parse the CloudFormation templates.
-      - pip install pyyaml
+      # Test-only dependencies, installed outside the Lambda package on purpose
+      # so they are not zipped into the function. pyyaml parses the
+      # CloudFormation templates for five test modules: parameter_constraint,
+      # device_identity_policy, boundary_lambda_origin, lambda_environment and
+      # artifact_contract. Without it those five fail to import and unittest
+      # reports 241 passed rather than 24 tests missing, so the build would go
+      # green having never checked the trust policy or the boundary.
+      - pip install -r requirements-dev.txt
 
   pre_build:
     commands:

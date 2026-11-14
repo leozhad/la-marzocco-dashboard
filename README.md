@@ -118,18 +118,29 @@ copy of itself, and could only be revoked by rotating a secret and redeploying.
 | Trust anchor | `la-marzocco-dashboard-device-ca` — external CA, `CERTIFICATE_BUNDLE` source |
 | Profile | `la-marzocco-dashboard-device` — 900-second sessions, the API's floor |
 | Role | `la-marzocco-dashboard-device`, capped by `…-device-role-boundary` |
-| Helper | `aws_signing_helper` on the Pi, invoked through `credential_process` |
+| Helper | `aws_signing_helper credential-process` on the Pi, run as a subprocess and its JSON parsed directly — deliberately *not* through an AWS SDK `credential_process` profile, so the bridge needs nothing beyond the standard library. There is no `~/.aws` on the Pi, and `ProtectHome=yes` in the unit means there could not be. |
 
 The role's trust policy requires **two** independent facts: that the request arrived
 through this trust anchor, and that the certificate's subject CN matches. Either alone is
 a hole — without the anchor, any trust anchor anyone creates in the account could assume
 the role; without the CN, every certificate the CA ever signs could.
 
-That CN condition has a trap worth knowing before editing it.
-`aws:PrincipalTag/x509Subject/CN` exists only if the profile's attribute mapping produces
-it, and a `StringEquals` on an absent key is false — so a profile whose mapping drops
-subject CN refuses the device while the trust policy and the anchor both read as
-perfectly correct. The mapping is therefore stated explicitly rather than inherited. The
+That CN condition has a trap worth knowing before editing it, and it is AWS's own
+documented behaviour rather than an inference: a mapping that omits the specifier drops
+the tag, and [the attribute-mapping guide](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/attribute-mapping-and-trust-policy.html)
+says the condition "is disregarded when the principal tag is dropped due to attribute
+mapping APIs". A `StringEquals` on the dropped key is therefore false — so a profile
+whose mapping drops subject CN refuses the device while the trust policy and the anchor
+both read as perfectly correct. The mapping is stated explicitly rather than inherited to
+keep it out of reach of a future narrowing.
+
+**Before adding a second certificate condition, widen the mapping first.** This
+profile maps `x509Subject → CN` and nothing else. AWS's
+[PKI best-practices guidance](https://aws.amazon.com/blogs/security/best-practices-for-integrating-iam-roles-anywhere-with-your-pki/)
+recommends also conditioning on `aws:PrincipalTag/x509Issuer/CN` or
+`aws:PrincipalTag/x509SAN/Name/CN`. Added to this trust policy as it stands, either would
+silently evaluate false and lock the bridge out — the trap above, armed by the same narrow
+mapping this section commends. The
 inverse is worse and is why no condition here is written in deny form: a dropped tag
 makes `StringNotEquals` evaluate *true*, turning a restriction into a grant.
 
@@ -175,13 +186,13 @@ check still applies, and a fully authenticated device may write only `grinds` an
 | --- | --- |
 | Grams out | The scale's own Dose 1 / Dose 2 setting, whichever it reports active |
 | Grams in | The grinder's measured dose |
-| Brew ratio | **Derived** from those two, not entered |
+| Brew ratio | **Derived** from those two whenever the scale is reporting; the owner-set ratio is the fallback used to infer a yield when the scale has never been seen |
 | Shot time | A window the owner sets, 30–36 s by default |
 
 The time target is a window because that is how dialling in works: anywhere inside it is
 a good shot and there is nothing to correct. It is tested as a flow band rather than on
-the clock, which is the correction that matters — a 30.8 g shot in 28 s has exactly the
-right time and is five grams short, and a clock check would call it on target.
+the clock, which is the correction that matters — a 30.8 g shot in 33 s sits dead centre
+of the window and is five grams short, and a clock check would call it on target.
 
 The scale sleeps on its own after a few minutes, and the machine then reports
 `dose_mode: Continuous` while still reporting both dose values. The last reading is
@@ -266,7 +277,7 @@ Use **Python 3.12** and **Node.js 20 or later**. Node is needed for the JavaScri
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt -r requirements-dev.txt
 
 curl -fsS https://espresso.leozh.net/data.json -o /tmp/espresso-data.json
 python tools/preview.py --data /tmp/espresso-data.json
@@ -281,6 +292,12 @@ Open **http://127.0.0.1:8769/**. The preview tool uses the production renderer w
 python -m unittest discover -s tests -p '*_test.py' -v
 node --test tests/*_test.mjs
 ```
+
+Expect **265 tests** from the Python suite. A lower count means `requirements-dev.txt`
+was skipped: five modules import `yaml` to parse the CloudFormation templates, and
+`unittest` reports their absence as five import errors beside a passing count, so a
+missing `pyyaml` reads as "241 passed" when 24 tests never ran — and those 24 are
+precisely the ones the security sections above rest on. Check the count, not the word OK.
 
 The Python suite mocks cloud access. It covers statistics parsing, timezone grouping,
 rendering, publication order and failure handling, and — the parts the security sections
@@ -398,7 +415,7 @@ aws --profile leo --region us-west-2 codebuild list-builds-for-project \
 | No watchdog e-mail during a stall | Check `/aws/lambda/la-marzocco-dashboard-feed-watchdog` logs, the SES identity for the sender domain, and the SSM state parameter. |
 | Missing or broken 3D model | Confirm the Lambda ZIP includes `web/`, the referenced `assets/<hash>/` files exist, and the browser console has no module-load errors. |
 | Cloud authentication fails | Check Secrets Manager configuration and cloud-account machine registration. The collector persists its installation key in S3. |
-| Wrong ratio | The ratio is derived, not entered: grams out come from the scale's dose setting and grams in from the grinder. Check both devices rather than editing a ratio. The typed Brew log dose applies only to shots with no matching grind record. |
+| Wrong ratio | While the scale is reporting, the ratio is derived: grams out come from its dose setting and grams in from the grinder, so check both devices first. Edit the ratio only if no scale reading has ever been recorded — then it is the fallback the yield is inferred from, and the only thing there is to fix. The typed Brew log dose applies only to shots with no matching grind record. |
 | Dial-in advice looks stuck | Check `shots_used` in `data.json`. A shot with no paired grind is excluded, and the advice is scoped to the current bag, so it can legitimately rest on one or two samples. |
 | GitLab push did not deploy | Start the private release procedure; there is no GitLab-triggered AWS pipeline. |
 | Failed CodePipeline deployment | Inspect CodePipeline stage status, CodeBuild logs, and application CloudFormation events. |

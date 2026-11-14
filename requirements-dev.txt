@@ -1,0 +1,15 @@
+# Test-only dependencies. Deliberately NOT in requirements.txt, because
+# CodeBuild runs 'pip install -r requirements.txt -t .' and everything there is
+# zipped into the Lambda package; nothing here belongs in the function.
+#
+# Pinned exactly for the same reason requirements.txt is: the build has no
+# review gate before the live site, so an open-ended requirement means an
+# upstream release runs unread. Bump deliberately.
+#
+# Omitting this file does not fail the suite loudly. Five test modules import
+# yaml to parse the CloudFormation templates, and unittest reports their absence
+# as five import errors beside a passing count, so it reads as "241 passed" when
+# 24 tests never ran - and those 24 are the ones that check the device trust
+# policy, the permissions boundary, the origin wiring, the Lambda environment,
+# and the template parameter constraints.
+pyyaml==6.0.3
