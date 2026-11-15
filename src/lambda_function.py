@@ -223,7 +223,9 @@ class LaMarzoccoDashboard:
     def __init__(self):
         self.s3_client = boto3.client('s3')
         self.secrets_client = boto3.client('secretsmanager')
-        self.cloudfront_client = boto3.client('cloudfront')
+        # No CloudFront client: nothing here invalidates any more. The
+        # origin sends no-cache, so the edge revalidates on every request
+        # and invalidation was a paid no-op. See publish/upload below.
         
         # Environment variables
         self.bucket_name = os.environ['S3_BUCKET_NAME']
@@ -607,38 +609,6 @@ class LaMarzoccoDashboard:
             logger.error(f"Failed to upload to S3: {e}")
             raise
 
-    async def invalidate_cloudfront(self, paths_to_invalidate: list = None):
-        """Invalidate CloudFront cache for specific paths or default paths"""
-        if not self.cloudfront_distribution_id:
-            logger.info("No CloudFront distribution ID provided, skipping invalidation")
-            return
-            
-        # Use provided paths or default to both paths
-        if paths_to_invalidate is None:
-            paths_to_invalidate = ['/index.html', '/data.json']
-        
-        if not paths_to_invalidate:
-            logger.info("No paths to invalidate")
-            return
-            
-        try:
-            response = self.cloudfront_client.create_invalidation(
-                DistributionId=self.cloudfront_distribution_id,
-                InvalidationBatch={
-                    'Paths': {
-                        'Quantity': len(paths_to_invalidate),
-                        'Items': paths_to_invalidate
-                    },
-                    'CallerReference': f'lambda-{int(datetime.now().timestamp())}'
-                }
-            )
-            
-            logger.info(f"CloudFront invalidation created for {len(paths_to_invalidate)} paths: {response['Invalidation']['Id']}")
-            
-        except Exception as e:
-            logger.warning(f"CloudFront invalidation failed: {e}")
-            # Don't raise - this is not critical
-
     async def run(self):
         """Main execution function with smart CloudFront invalidation"""
         try:
@@ -673,24 +643,38 @@ class LaMarzoccoDashboard:
             # Refresh data and HTML after the complete asset bundle is available.
             await self.upload_to_s3(html_content, machine_data)
             
-            # Only invalidate CloudFront if content actually changed
-            paths_to_invalidate = []
+            # NO CLOUDFRONT INVALIDATION. It was a no-op that cost real money.
+            #
+            # Both objects are served `Cache-Control: no-cache,
+            # must-revalidate`, so CloudFront revalidates with S3 on every
+            # single request and can never hand out a stale copy - a response
+            # for /data.json comes back `x-cache: RefreshHit from cloudfront`,
+            # which is the edge checking the ETag and finding it unchanged.
+            # When a new object lands, the ETag differs and the edge fetches
+            # it on the very next request. Purging a cache that already
+            # revalidates changes nothing.
+            #
+            # It was not free, though: invalidations were 99.6% of this
+            # account's CloudFront bill - $6.49 of $6.51 for 2,297 paths in
+            # 15 days, which is (2,297 - 1,000 free) x $0.005 exactly. About
+            # $18/month to achieve nothing, and it scaled with the collector's
+            # schedule, so moving to a one-minute cadence would have taken it
+            # to $50-110/month.
+            #
+            # The content hashes are still recorded, because they are what
+            # makes "did anything change" cheap and they drive the log line
+            # below.
             if html_changed:
-                paths_to_invalidate.extend(['/', '/index.html'])
-                self.store_cached_hash(self.html_cache_key, self.get_content_hash(normalized_html_content))
-                logger.info("HTML content changed - will invalidate /index.html")
-            
+                self.store_cached_hash(self.html_cache_key,
+                                       self.get_content_hash(normalized_html_content))
             if json_changed:
-                paths_to_invalidate.append('/data.json')
-                self.store_cached_hash(self.json_cache_key, self.get_content_hash(normalized_json))
-                logger.info("JSON content changed - will invalidate /data.json")
-            
-            if paths_to_invalidate:
-                await self.invalidate_cloudfront(paths_to_invalidate)
-                logger.info(f"CloudFront invalidated for {len(paths_to_invalidate)} paths: {paths_to_invalidate}")
-            else:
-                logger.info("No content changes detected - skipping CloudFront invalidation")
-            
+                self.store_cached_hash(self.json_cache_key,
+                                       self.get_content_hash(normalized_json))
+            logger.info(
+                "published: html_changed=%s json_changed=%s "
+                "(no invalidation needed; the origin sends no-cache)",
+                html_changed, json_changed)
+
             logger.info("Dashboard update completed successfully")
             
             return {
@@ -700,8 +684,9 @@ class LaMarzoccoDashboard:
                     'timestamp': datetime.now(timezone.utc).isoformat(),
                     'machine': machine_data['machine_info']['name'],
                     'total_shots': machine_data['statistics']['total_shots'],
-                    'content_changed': len(paths_to_invalidate) > 0,
-                    'invalidated_paths': paths_to_invalidate
+                    'content_changed': bool(html_changed or json_changed),
+                    'html_changed': bool(html_changed),
+                    'json_changed': bool(json_changed)
                 })
             }
             
