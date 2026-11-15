@@ -764,12 +764,15 @@ Resources:
                 Action:
                   - secretsmanager:GetSecretValue
                 Resource: !Ref LaMarzoccoSecretName
-              - Effect: Allow
-                Action:
-                  - cloudfront:CreateInvalidation
-                  - cloudfront:GetInvalidation
-                  - cloudfront:ListInvalidations
-                Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}'
+              # No CloudFront permissions. The collector used to invalidate
+              # /index.html and /data.json on every change, which was a no-op
+              # against an origin that sends no-cache - the edge revalidates
+              # per request regardless - and it was 99.6% of the CloudFront
+              # bill. The code no longer calls it, so the grant goes too.
+              #
+              # If the cache policy is ever changed to actually cache these
+              # objects, invalidation becomes necessary again and this block
+              # is what to restore.
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -832,8 +835,31 @@ Resources:
     Type: AWS::Events::Rule
     Properties:
       Name: !Sub '${ProjectName}-schedule'
-      Description: Trigger dashboard update every 5 minutes
-      ScheduleExpression: 'rate(5 minutes)'
+      # Every minute. The advisor's verdict on a shot only exists once the
+      # collector has run, so this interval IS the latency between pulling a
+      # shot and the dashboard - and the kitchen display's announcer - knowing
+      # whether it was on target. At five minutes that was long enough that
+      # nobody connected the verdict to the shot.
+      #
+      # Costed before changing, because the obvious worry is the bill:
+      #   - Lambda: 43,200 invocations/month at 6.1 s average and 512 MB is
+      #     131,000 GB-s, a third of the perpetual 400,000 GB-s free tier.
+      #     Still $0.00.
+      #   - Logs and S3 PUTs: about $0.26/month combined.
+      #   - CloudFront invalidations WOULD have been $50-110/month, scaling
+      #     with this schedule. That is why the collector no longer invalidates
+      #     anything: the origin sends no-cache, so the edge revalidates on
+      #     every request and invalidation was a paid no-op. It had been 99.6%
+      #     of the CloudFront bill. Removing it had to come FIRST; flipping
+      #     this interval on its own would have multiplied that charge by five.
+      #
+      # The remaining consideration is not money but politeness: this is 5x
+      # the calls to La Marzocco's API, on top of Home Assistant polling the
+      # same account every 60 s. Fourteen days of collector logs show zero
+      # rate-limit responses, so there is headroom - but if that ever changes,
+      # this number is the first thing to back off.
+      Description: Trigger dashboard update every minute
+      ScheduleExpression: 'rate(1 minute)'
       State: ENABLED
       Targets:
         - Arn: !GetAtt DashboardUpdaterFunction.Arn
