@@ -218,11 +218,15 @@ class ClientAndCollectionTests(unittest.IsolatedAsyncioTestCase):
         dashboard = object.__new__(LaMarzoccoDashboard)
         dashboard.collect_machine_data = AsyncMock(side_effect=ValueError("bad statistics"))
         dashboard.upload_to_s3 = AsyncMock()
-        dashboard.invalidate_cloudfront = AsyncMock()
+        dashboard.publish_frontend_assets = AsyncMock()
         response = await dashboard.run()
         self.assertEqual(response["statusCode"], 500)
+        # The guarantee is unchanged - a failed collection must not publish
+        # anything - but it is now expressed against the two calls that
+        # actually do the publishing, rather than against an invalidation that
+        # no longer happens.
         dashboard.upload_to_s3.assert_not_awaited()
-        dashboard.invalidate_cloudfront.assert_not_awaited()
+        dashboard.publish_frontend_assets.assert_not_awaited()
 
 
 @_needs_dep
@@ -243,7 +247,6 @@ class FrontendPublicationTests(unittest.IsolatedAsyncioTestCase):
         dashboard.json_cache_key = "json"
         dashboard.has_content_changed = Mock(return_value=True)
         dashboard.store_cached_hash = Mock()
-        dashboard.invalidate_cloudfront = AsyncMock()
         return dashboard
 
     async def test_every_asset_and_json_are_published_before_html(self):
@@ -256,7 +259,17 @@ class FrontendPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(keys[:len(assets)], [f"assets/{digest}/{name}" for name, _, _ in assets])
         self.assertEqual(keys[-3:], [f".cache/frontend-assets/{digest}", "data.json", "index.html"])
         self.assertTrue(all("immutable" in call.kwargs["CacheControl"] for call in calls[:len(assets)]))
-        dashboard.invalidate_cloudfront.assert_awaited_once_with(['/', '/index.html', '/data.json'])
+        # Nothing is invalidated any more, and that is asserted rather than
+        # merely unmentioned. The objects are served no-cache, so the edge
+        # revalidates on every request and invalidation was a paid no-op -
+        # 99.6% of this account's CloudFront bill. If an invalidation call
+        # ever comes back, it should come back deliberately and this should
+        # fail first.
+        self.assertFalse(
+            hasattr(dashboard, "invalidate_cloudfront"),
+            "the collector no longer invalidates; see main.yaml for what to "
+            "restore if the cache policy is ever changed to really cache")
+        self.assertTrue(result["body"])
 
     async def test_cached_bundle_is_not_uploaded_again(self):
         dashboard = self.dashboard()

@@ -13,3 +13,21 @@
 # policy, the permissions boundary, the origin wiring, the Lambda environment,
 # and the template parameter constraints.
 pyyaml==6.0.3
+
+# AND INSTALL requirements.txt TOO BEFORE TRUSTING A GREEN RUN.
+#
+# This file is not sufficient on its own. tests/statistics_test.py's
+# FrontendPublicationTests exercise the real template rendering and skip
+# themselves when jinja2 - a PRODUCTION dependency - is absent. jinja2 is
+# deliberately not duplicated here, because it belongs in the Lambda package
+# and this file must not put anything there.
+#
+# That skip has already cost a red build: a change to the publish path broke
+# those tests, the local run reported "OK (skipped=16)", and CodeBuild - which
+# installs the production requirements - caught it instead. Same shape as the
+# pyyaml problem above, one layer out.
+#
+#   pip install -r requirements-dev.txt -r requirements.txt
+#
+# A run that reports ANY skips is not a pass. Read the skip list, or install
+# both files and expect zero.
