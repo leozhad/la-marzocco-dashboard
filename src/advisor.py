@@ -360,20 +360,57 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
 
     slope, n_used, note = fit_sensitivity(samples)
 
+    # THE SIGN IS PHYSICS, NOT A FIT PARAMETER. A finer grind (fewer mm) puts
+    # more resistance in the puck and SLOWS the shot, so flow must rise with mm
+    # and a usable slope is positive. A negative one cannot be the grinder's
+    # response; it is something else moving at the same time as the grind -
+    # channeling as the grind gets very fine, a lighter dose, a new coffee.
+    #
+    # Found on 2026-11-20: four shots on a new bag at 0.058, 0.048, 0.038 and
+    # 0.028 mm ran 27.4, 21.5, 24.9 and 24.0 s - finer and finer, never slower -
+    # and the doses fell from 18.45 g to 17.3 g on the way. The fit came out at
+    # -2.68 g/s per mm, and dividing a "too fast" gap by a negative slope
+    # flipped the advice: a 24 s shot against a 30-36 s window was told to go
+    # 0.010 mm COARSER. Acting on that would have made it faster still.
+    #
+    # So a wrong-signed slope is not used at all. The advisor falls back to the
+    # probe below, in the physically right direction, and says why.
+    wrong_sign = slope is not None and slope <= 0
+    if wrong_sign:
+        note = (f"going finer has not slowed these shots - the fitted response is "
+                f"{slope:+.2f} g/s per mm, the wrong way round for a grinder - so it "
+                f"is not used. That usually means something else changed with the "
+                f"grind: channeling at a very fine setting, a lighter dose, or a "
+                f"new coffee")
+        caveats = caveats + [
+            "Finer has not been slowing these shots, which the grind alone cannot "
+            "do. Check the dose and the puck preparation before going finer still."]
+        slope = None
+
     if slope is None:
+        # Toward the target, never by default in one direction. Coarser makes a
+        # shot faster, so a shot that is already too fast goes finer. This used
+        # to be `+ step` unconditionally - always coarser - which was wrong for
+        # every probe on a fast shot.
         step = max_step_mm / 2
+        if observed_flow > target_flow:
+            step = -step
+        way = "finer" if step < 0 else "coarser"
+        lead = (f"The response to grind changes cannot be trusted yet ({note})."
+                if wrong_sign else
+                f"The grind setting has not varied enough to measure how this grinder "
+                f"responds ({note}).")
         return Advice(
             status="need_probe",
-            headline=(f"Set the grind to {current_mm + step:.3f} mm as a test"
+            headline=(f"Set the grind to {current_mm + step:.3f} mm as a test "
+                      f"({abs(step):.3f} {way})"
                       if current_mm is not None
-                      else f"Try {step:+.3f} mm as a test"),
+                      else f"Try {abs(step):.3f} mm {way} as a test"),
             detail=(
-                f"The grind setting has not varied enough to measure how this grinder "
-                f"responds ({note}). Rather than guess, change the grind by about "
-                f"{step:.3f} mm, pull two or three shots, and a real estimate becomes "
-                f"possible. Flow is currently {observed_flow:.2f} g/s "
-                f"({observed_time:.0f} s) against a target of {target_flow:.2f} g/s "
-                f"({_window_text(low, high)})."
+                f"{lead} Rather than guess, go about {abs(step):.3f} mm {way}, pull "
+                f"two or three shots, and a real estimate becomes possible. Flow is "
+                f"currently {observed_flow:.2f} g/s ({observed_time:.0f} s) against a "
+                f"target of {target_flow:.2f} g/s ({_window_text(low, high)})."
             ),
             delta_mm=step,
             suggested_mm=None if current_mm is None else round(current_mm + step, 4),

@@ -208,7 +208,13 @@ class HeadlineTests(unittest.TestCase):
 
     @staticmethod
     def _samples(last_mm):
-        rows = [(0.02, 30.0), (0.04, 32.0), (0.06, 34.0)]
+        # Coarser grinds run FASTER: shorter times as mm rises. This fixture
+        # used to be (0.02, 30), (0.04, 32), (0.06, 34) - slower as it got
+        # coarser, a negative slope no grinder produces - and these headline
+        # tests only passed because the advisor did not check the sign. The
+        # final shot, 34 s at 0.060 mm, is unchanged, so what is asserted about
+        # the headline is unchanged too.
+        rows = [(0.02, 40.0), (0.04, 37.0), (0.06, 34.0)]
         out = [Sample(utc=1000 + i * 100, dose_g=18.0, yield_g=36.0, time_s=t,
                       grind_mm=mm, bag="b1") for i, (mm, t) in enumerate(rows)]
         out.append(Sample(utc=2000, dose_g=18.0, yield_g=36.0, time_s=34.0,
@@ -592,3 +598,60 @@ class ObservationSkewTests(unittest.TestCase):
     def test_the_tolerance_covers_a_poll_interval_plus_a_long_shot(self):
         """If the bridge's interval is ever raised, this is what must move."""
         self.assertGreaterEqual(advisor.DEFAULT_OBSERVE_SKEW_S, 120 + 45)
+
+
+class TheSignOfTheSlopeIsPhysics(unittest.TestCase):
+    """A finer grind slows a shot, so flow must RISE with mm.
+
+    Regression for 2026-11-20: four shots on a new bag went finer and finer and
+    never slower, the pooled fit came out negative, and dividing a too-fast gap
+    by it told a 24 s shot (window 30-36 s) to go 0.010 mm COARSER.
+    """
+
+    # The owner's actual shots: grind mm, yield g, time s, dose g.
+    REAL = [(0.058, 37.0, 27.4, 18.45), (0.048, 35.4, 21.5, 18.48),
+            (0.038, 36.7, 24.9, 17.30), (0.028, 35.0, 24.0, 17.73)]
+
+    def real_samples(self):
+        return [Sample(utc=float(i), dose_g=dose, yield_g=y, time_s=t,
+                       grind_mm=mm, bag="Ayla", confounded=None)
+                for i, (mm, y, t, dose) in enumerate(self.REAL)]
+
+    def test_the_real_shots_are_not_told_to_go_coarser(self):
+        a = advise(self.real_samples(), target_yield_g=36.0,
+                   time_min_s=30.0, time_max_s=36.0)
+        self.assertNotIn("coarser", a.headline, a.headline)
+        self.assertLess(a.delta_mm, 0, "a 24 s shot against 30-36 s must go finer")
+
+    def test_a_wrong_signed_slope_is_not_used(self):
+        a = advise(self.real_samples(), target_yield_g=36.0,
+                   time_min_s=30.0, time_max_s=36.0)
+        self.assertEqual(a.status, "need_probe")
+        self.assertIsNone(a.sensitivity, "a negative slope is not the grinder")
+        self.assertIn("cannot be trusted", a.detail)
+        self.assertTrue(any("Finer has not been slowing" in c for c in a.caveats))
+
+    def test_a_correctly_signed_slope_is_still_used(self):
+        """The guard must not swallow the normal case."""
+        samples = [sample(1.0 + 10.0 * mm, mm) for mm in (0.020, 0.024)]
+        samples += [sample(1.0 + 10.0 * 0.030, 0.030) for _ in range(3)]
+        a = advise(samples, target_ratio=2.0, target_time_s=28.0)
+        self.assertGreater(a.sensitivity, 0)
+
+
+class TheProbeMovesTowardTheTarget(unittest.TestCase):
+    """The probe used to be `current + step` unconditionally: always coarser."""
+
+    def test_a_fast_shot_probes_finer(self):
+        samples = [sample(36.0 / 22.0, 0.040, t=22.0) for _ in range(4)]
+        a = advise(samples, target_yield_g=36.0, time_min_s=30.0, time_max_s=36.0)
+        self.assertEqual(a.status, "need_probe")
+        self.assertLess(a.delta_mm, 0)
+        self.assertIn("finer", a.headline)
+
+    def test_a_slow_shot_probes_coarser(self):
+        samples = [sample(36.0 / 44.0, 0.040, t=44.0) for _ in range(4)]
+        a = advise(samples, target_yield_g=36.0, time_min_s=30.0, time_max_s=36.0)
+        self.assertEqual(a.status, "need_probe")
+        self.assertGreater(a.delta_mm, 0)
+        self.assertIn("coarser", a.headline)
