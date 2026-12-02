@@ -494,3 +494,76 @@ class ScaleCachePartitionTest(unittest.TestCase):
         self.assertIn("machine", seen, "the cache was not written to the machine store")
         self.assertEqual(seen["machine"][0]["sk"], "scale")
         self.assertNotIn("owner", seen, "something was written to the owner partition")
+
+
+class StoreSinceCapTest(unittest.TestCase):
+    """The bridge can write grind# rows without any retention on the write side,
+    so Store.since must not read the partition without a cap: an unbounded Query
+    is what lets a compromised Pi grow the partition until the collector OOMs
+    and the public dashboard freezes.
+    """
+
+    def _table(self, item_count, page_size=100):
+        """A minimal boto3-Table-shaped fake honouring Limit/ExclusiveStartKey.
+
+        Returns newest-first when ScanIndexForward=False, matching DynamoDB.
+        """
+        # Keys mirror the real grind_key: grind#<13d ms>#<shots_total>.
+        items = [
+            {"pk": feed.PK, "sk": f"grind#{1_700_000_000_000 + i:013d}#{i}",
+             "observed_utc": 1_700_000_000.0 + i, "shots_total": i,
+             "measured_g": Decimal("18.0"), "source": "shotlog"}
+            for i in range(item_count)
+        ]
+
+        state = {"queries": 0}
+
+        class FakeTable:
+            def query(self_inner, **kwargs):
+                state["queries"] += 1
+                forward = kwargs.get("ScanIndexForward", True)
+                ordered = items if forward else list(reversed(items))
+                start = 0
+                esk = kwargs.get("ExclusiveStartKey")
+                if esk:
+                    for idx, it in enumerate(ordered):
+                        if it["sk"] == esk["sk"]:
+                            start = idx + 1
+                            break
+                limit = kwargs.get("Limit", page_size)
+                end = min(start + min(limit, page_size), len(ordered))
+                page_items = ordered[start:end]
+                out = {"Items": page_items}
+                if end < len(ordered):
+                    out["LastEvaluatedKey"] = {"pk": feed.PK, "sk": page_items[-1]["sk"]}
+                return out
+
+        return FakeTable(), state
+
+    def test_a_bridge_grown_partition_is_capped_and_logged(self):
+        table, state = self._table(feed.MAX_SINCE_ITEMS * 3, page_size=250)
+        store = feed.Store(table)
+        with self.assertLogs("grinder_feed", level="WARNING") as logs:
+            out = store.since("grind#", "grind#0000000000000")
+        # Exactly the cap, no more.
+        self.assertEqual(len(out), feed.MAX_SINCE_ITEMS)
+        # Newest were kept: the oldest returned item is strictly newer than the
+        # oldest existing row, and the newest returned item is the newest row.
+        self.assertEqual(out[-1]["shots_total"], feed.MAX_SINCE_ITEMS * 3 - 1)
+        self.assertGreater(out[0]["shots_total"], 0)
+        # Oldest-first return order is preserved for callers.
+        times = [g["observed_utc"] for g in out]
+        self.assertEqual(times, sorted(times))
+        # The cap was logged so the operator can tell.
+        self.assertTrue(any("cap" in r.getMessage() for r in logs.records))
+        # And pagination stopped early rather than walking the whole partition.
+        pages_for_cap_at_250 = (feed.MAX_SINCE_ITEMS + 249) // 250
+        self.assertLessEqual(state["queries"], pages_for_cap_at_250 + 1)
+
+    def test_a_small_partition_is_returned_whole(self):
+        table, _ = self._table(42, page_size=100)
+        store = feed.Store(table)
+        out = store.since("grind#", "grind#0000000000000")
+        self.assertEqual(len(out), 42)
+        self.assertEqual(out[0]["shots_total"], 0)
+        self.assertEqual(out[-1]["shots_total"], 41)
