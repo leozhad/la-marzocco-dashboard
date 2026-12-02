@@ -106,7 +106,22 @@ DEVICE_ROUTE = "POST /api/device"
 _dynamo = boto3.resource("dynamodb")
 _table = _dynamo.Table(TABLE_NAME)
 _secrets = boto3.client("secretsmanager")
-_token_cache: dict[str, str] = {}
+# Cached secrets with the monotonic timestamp of the fetch. A short TTL bounds
+# how long a warm execution environment keeps serving a rotated-away value, so
+# rotating the owner token (or the origin-verify value) in Secrets Manager
+# revokes a leaked credential without needing a redeploy or a forced recycle.
+# The entry shape is (value, fetched_at_monotonic); existing callers see no
+# change in the string returned by _secret().
+_token_cache: dict[str, tuple[str, float]] = {}
+# A minute is short enough to bound a rotated-but-still-accepted window to the
+# same order as a Lambda cold start, and long enough that steady traffic does
+# not call Secrets Manager on every request. Overridable so an operator who
+# wants faster revocation (or fewer Secrets Manager calls) can tune it without
+# a code change. A non-positive value disables the cache entirely.
+try:
+    _SECRET_CACHE_TTL_SECONDS = float(os.environ.get("SECRET_CACHE_TTL_SECONDS", "60"))
+except ValueError:
+    _SECRET_CACHE_TTL_SECONDS = 60.0
 
 
 # --- helpers ------------------------------------------------------------------------
@@ -119,13 +134,26 @@ def to_dynamo(value):
 def _secret(name: str) -> str:
     if not name:
         return ""
-    if name not in _token_cache:
+    cached = _token_cache.get(name)
+    now = time.monotonic()
+    if cached is not None and (now - cached[1]) < _SECRET_CACHE_TTL_SECONDS:
+        return cached[0]
+    try:
         raw = _secrets.get_secret_value(SecretId=name)["SecretString"]
-        try:
-            _token_cache[name] = json.loads(raw).get("token", raw)
-        except (json.JSONDecodeError, AttributeError):
-            _token_cache[name] = raw
-    return _token_cache[name]
+    except Exception:
+        # Secrets Manager outage: keep serving the last-known value rather than
+        # failing every authenticated request. via_cloudfront() has its own
+        # fail-closed path on a first-ever fetch (nothing cached yet), so this
+        # only extends an entry already in the cache.
+        if cached is not None:
+            return cached[0]
+        raise
+    try:
+        value = json.loads(raw).get("token", raw)
+    except (json.JSONDecodeError, AttributeError):
+        value = raw
+    _token_cache[name] = (value, now)
+    return value
 
 
 def _reply(status: int, body: dict) -> dict:

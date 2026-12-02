@@ -746,3 +746,97 @@ class TargetMergeTest(unittest.TestCase):
             if field in before:
                 self.assertIn(field, after, "%s was dropped by a partial save" % field)
                 self.assertEqual(after[field], before[field])
+
+
+class SecretCacheRotationTest(unittest.TestCase):
+    """The owner token secret can be rotated without a function redeploy.
+
+    The warm Lambda used to cache the Secrets Manager value for the life of the
+    execution environment. When the owner rotated the token because the old one
+    leaked, the warm env kept accepting the old value until AWS recycled it -
+    so the leaked token still wrote bags and targets. The cache now has a short
+    TTL: the first call after it expires reads the current secret, so the
+    rotated-away value stops being accepted within that window.
+    """
+
+    def _load_with_rotating_secret(self, ttl="60"):
+        """load_module variant that lets a test change the stored token mid-run."""
+        table = FakeTable()
+        fake_resource = mock.Mock()
+        fake_resource.Table.return_value = table
+        fake_secrets = mock.Mock()
+
+        state = {"token": "T1", "calls": 0}
+
+        def _get_secret_value(SecretId):  # noqa: N803
+            state["calls"] += 1
+            if SecretId == ORIGIN_SECRET_NAME:
+                return {"SecretString": ORIGIN}
+            return {"SecretString": json.dumps({"token": state["token"]})}
+
+        fake_secrets.get_secret_value.side_effect = _get_secret_value
+        fake_boto3 = mock.Mock()
+        fake_boto3.resource.return_value = fake_resource
+        fake_boto3.client.return_value = fake_secrets
+
+        env = {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s",
+               "ORIGIN_VERIFY_SECRET_NAME": ORIGIN_SECRET_NAME,
+               "SECRET_CACHE_TTL_SECONDS": ttl}
+        with mock.patch.dict(sys.modules, {"boto3": fake_boto3}), \
+             mock.patch.dict(os.environ, env):
+            sys.modules.pop("log_api", None)
+            module = importlib.import_module("log_api")
+        return module, table, state, fake_secrets
+
+    def test_rotated_token_is_honoured_after_the_cache_ttl(self):
+        # Warm the cache so T1 is memoised, then rotate to T2. On a monotonic
+        # clock advanced past the TTL, the next request must re-read Secrets
+        # Manager - a request with the OLD leaked token is rejected and nothing
+        # is written, and a request with the NEW token is accepted.
+        api, table, state, _ = self._load_with_rotating_secret(ttl="60")
+        self.assertEqual(api.handler(request("GET", token="T1"))["statusCode"], 200)
+        state["token"] = "T2"  # owner rotates the secret in Secrets Manager
+        base = time.monotonic()
+        with mock.patch.object(api.time, "monotonic", return_value=base + 61):
+            r_old = api.handler(request("POST",
+                                        {"targets": {"ratio": 2, "time_s": 28}},
+                                        token="T1"))
+            self.assertEqual(r_old["statusCode"], 401,
+                             "the rotated-away leaked token was still accepted")
+            self.assertNotIn(("espresso", "targets"), table.items,
+                             "the leaked token wrote through the stale cache")
+            r_new = api.handler(request("POST",
+                                        {"targets": {"ratio": 2, "time_s": 28}},
+                                        token="T2"))
+            self.assertEqual(r_new["statusCode"], 200,
+                             "the rotated-in token was refused by a stale cache")
+
+    def test_cache_still_absorbs_bursts_within_the_ttl(self):
+        # The TTL only bounds the rotation window - within it, repeated valid
+        # requests must not call Secrets Manager every time, or steady traffic
+        # would hammer it and multiply cost.
+        api, _table, state, fake_secrets = self._load_with_rotating_secret(ttl="60")
+        api.handler(request("GET", token="T1"))
+        calls_after_warmup = fake_secrets.get_secret_value.call_count
+        for _ in range(5):
+            self.assertEqual(
+                api.handler(request("GET", token="T1"))["statusCode"], 200)
+        self.assertEqual(fake_secrets.get_secret_value.call_count,
+                         calls_after_warmup,
+                         "Secrets Manager was called on every request within the TTL")
+
+    def test_secrets_manager_outage_serves_last_known_value(self):
+        # A transient Secrets Manager failure after warm-up must not make every
+        # authenticated request fail: the cache falls back to the last-known
+        # value. The original code behaved the same for the token path (it
+        # simply never refreshed), so this preserves that resilience.
+        api, _table, state, fake_secrets = self._load_with_rotating_secret(ttl="0")
+        self.assertEqual(api.handler(request("GET", token="T1"))["statusCode"], 200)
+
+        def _boom(SecretId):  # noqa: N803
+            if SecretId == ORIGIN_SECRET_NAME:
+                return {"SecretString": ORIGIN}
+            raise RuntimeError("secrets manager is unavailable")
+
+        fake_secrets.get_secret_value.side_effect = _boom
+        self.assertEqual(api.handler(request("GET", token="T1"))["statusCode"], 200)
