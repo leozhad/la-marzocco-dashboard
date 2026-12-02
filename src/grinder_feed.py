@@ -27,6 +27,21 @@ import advisor
 
 logger = logging.getLogger(__name__)
 
+# Hard cap on how many items a single Store.since() call will load, per prefix.
+#
+# The grind partition is written by the bridge, which is in the threat model: a
+# compromised Pi can author unique grind keys at the stage throttle (5 req/s,
+# 50 per request) and nothing on the write side deletes old rows, so left to
+# itself the partition grows without bound. Reading it all into memory and
+# building a second plain() copy is what pushes the 512 MB collector past OOM.
+#
+# The cap is deliberately far above a real espresso user's output - a very busy
+# household rarely clears 30 grinds a day, so 5,000 covers ~5 months at that
+# rate well inside the 60-day window the collector asks for - but far below the
+# memory cliff. Items beyond it are the oldest ones, which the advisor would
+# have ignored anyway (it only reads recent shots).
+MAX_SINCE_ITEMS = 5_000
+
 PK = "espresso"        # bags, targets, grinds, status: written by the API
 # Shot history gets its own partition key so IAM can confine the collector's writes to
 # it (dynamodb:LeadingKeys). The collector can then never overwrite bags or targets.
@@ -103,18 +118,65 @@ class Store:
         items = page.get("Items", [])
         return plain(items[0]) if items else None
 
-    def since(self, prefix: str, since_key: str) -> list[dict]:
-        """All items under a prefix from since_key onward, oldest first, paginated."""
+    def since(self, prefix: str, since_key: str,
+              max_items: int = MAX_SINCE_ITEMS) -> list[dict]:
+        """Newest `max_items` under a prefix from since_key onward, oldest first.
+
+        The partition is bridge-written and has no retention on the write side, so
+        an unbounded Query is what lets a compromised bridge grow the partition
+        until the collector OOMs. The cap keeps the newest records - which is
+        what the advisor actually uses - by scanning the index backwards and
+        stopping as soon as `max_items` have been collected. Pages are converted
+        to plain Python values as they arrive and the raw page is dropped, so the
+        second whole-list copy that `[plain(i) for i in items]` used to allocate
+        no longer exists.
+
+        Items are returned oldest-first to preserve the previous contract for
+        existing callers that assume that order.
+        """
         from boto3.dynamodb.conditions import Key  # noqa: PLC0415
 
         cond = Key("pk").eq(self.pk) & Key("sk").between(since_key, f"{prefix}~")
-        items, kwargs = [], {"KeyConditionExpression": cond}
+        kwargs = {
+            "KeyConditionExpression": cond,
+            # Newest first so a hard cap keeps the records the advisor cares about
+            # instead of truncating to the oldest ones.
+            "ScanIndexForward": False,
+            # Per-page Limit caps the last page too and shortens the final RCU
+            # charge when the cap is hit mid-page.
+            "Limit": max_items,
+        }
+        collected: list[dict] = []
+        capped = False
         while True:
             page = self.table.query(**kwargs)
-            items.extend(page.get("Items", []))
-            if "LastEvaluatedKey" not in page:
-                return [plain(i) for i in items]
-            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+            items = page.get("Items", [])
+            last_key = page.get("LastEvaluatedKey")
+            # Convert and drop the raw page as we go, so the Decimal list is not
+            # kept alongside the plain() copy the way the old implementation did.
+            for raw in items:
+                collected.append(plain(raw))
+                if len(collected) >= max_items:
+                    capped = True
+                    break
+            items = None
+            page = None
+            if capped:
+                break
+            if not last_key:
+                break
+            kwargs["ExclusiveStartKey"] = last_key
+            # Trim the Limit to what is still needed so DynamoDB does not fetch
+            # another full page just to throw most of it away.
+            kwargs["Limit"] = max_items - len(collected)
+
+        if capped:
+            logger.warning(
+                "Store.since hit the %d-item cap for prefix %r; older records "
+                "were not loaded this run", max_items, prefix)
+        # Oldest-first to preserve the previous return order for callers.
+        collected.reverse()
+        return collected
 
 
 def persist_shots(store, recent_shots: list[dict]) -> int:

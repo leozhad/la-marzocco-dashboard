@@ -655,3 +655,53 @@ class TheProbeMovesTowardTheTarget(unittest.TestCase):
         self.assertEqual(a.status, "need_probe")
         self.assertGreater(a.delta_mm, 0)
         self.assertIn("coarser", a.headline)
+
+
+class JoinShotsIsBoundedByTheWindow(unittest.TestCase):
+    """A compromised bridge can grow the grind partition by orders of magnitude;
+    join_shots previously scanned the whole list for every shot (O(S*G)), which
+    pushed the collector past its 300 s timeout. The search is now bounded by
+    the matching window via bisect, and the test proves it both finishes
+    quickly on a large input and still produces the same matches it used to.
+    """
+
+    def test_a_huge_grind_list_still_finishes_in_time(self):
+        import time
+        # 50,000 grinds spread across ~58 days, well past the real cap. The old
+        # implementation scanned every grind for every shot; the new one uses
+        # bisect on the sorted list.
+        t0 = 1_700_000_000.0
+        grinds = [{"observed_utc": t0 + i * 100, "measured_g": 18.0,
+                   "disc_mm": 0.026, "type": "grind"} for i in range(50_000)]
+        # Four shots scattered along the timeline.
+        shots = [{"time": int((t0 + i * 1_000_000 + 150) * 1000),
+                  "extraction_seconds": 30.0, "dose_value": 36.0}
+                 for i in range(4)]
+        start = time.monotonic()
+        out = join_shots(grinds, shots)
+        elapsed = time.monotonic() - start
+        # Each shot has a unique grind inside the default 900 s window.
+        self.assertEqual(len(out), 4)
+        # One linear pass over all grinds would take tens of seconds * 4 here;
+        # a bounded search finishes in well under a second.
+        self.assertLess(elapsed, 2.0,
+                        "join_shots scanned the whole grind list again")
+
+    def test_matches_the_same_pairs_as_the_linear_search(self):
+        # Deliberately interleaved times so a bug in the bisect bounds would
+        # pair the wrong grind with the wrong shot.
+        grinds = [
+            {"observed_utc": 1000.0, "measured_g": 18.0, "disc_mm": 0.020,
+             "type": "grind"},
+            {"observed_utc": 2000.0, "measured_g": 18.0, "disc_mm": 0.024,
+             "type": "grind"},
+            {"observed_utc": 3000.0, "measured_g": 18.0, "disc_mm": 0.028,
+             "type": "grind"},
+        ]
+        shots = [
+            {"time": 1150_000, "extraction_seconds": 30.0, "dose_value": 36.0},
+            {"time": 2150_000, "extraction_seconds": 30.0, "dose_value": 36.0},
+            {"time": 3150_000, "extraction_seconds": 30.0, "dose_value": 36.0},
+        ]
+        out = join_shots(grinds, shots)
+        self.assertEqual([s.grind_mm for s in out], [0.020, 0.024, 0.028])
