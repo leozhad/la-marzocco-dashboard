@@ -382,8 +382,19 @@ def clean_status(raw: dict) -> dict:
 
 
 def grind_key(grind: dict) -> str:
-    """Idempotent: a re-sent grind overwrites itself rather than duplicating."""
-    return f"grind#{int(grind['observed_utc'] * 1000):013d}#{grind['shots_total']}"
+    """Idempotent: a re-sent grind overwrites itself rather than duplicating.
+
+    observed_utc is truncated to a whole second before it goes into the sort
+    key. Millisecond resolution was a denial-of-service lever: a compromised
+    bridge could send the same shots_total with observed_utc nudged by 0.001 s
+    per request and each one became a new DynamoDB row. The grinder increments
+    shots_total once per real grind and a real bridge never emits more than one
+    grind per second, so a per-second key is lossless for legitimate writes and
+    collapses the attacker's row explosion onto a single item per (second,
+    shots_total). The 13-digit millisecond-shaped format (seconds * 1000) is
+    preserved so the collector's grind#<since_ms> prefix bound still works.
+    """
+    return f"grind#{int(grind['observed_utc']) * 1000:013d}#{grind['shots_total']}"
 
 
 # --- storage ------------------------------------------------------------------------
