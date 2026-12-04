@@ -208,6 +208,42 @@ class SectionTests(unittest.TestCase):
         self.assertNotIn("dose_within_02g_pct", s)
 
 
+class CollectorInputCapTests(unittest.TestCase):
+    """The collector must never load more than MAX_GRINDS_PER_RUN grinds.
+
+    Attacker-inflated DynamoDB state would otherwise exhaust the 512 MB /
+    300 s Lambda in attach(), which attach()'s except Exception cannot catch,
+    stopping the whole data.json/index.html publish.
+    """
+
+    def _grind_item(self, utc, n):
+        g = grind(utc, 0.026, n=n)
+        sk = f"grind#{int(utc) * 1000:013d}#{g['shots_total']}"
+        return sk, {"sk": sk, **g}
+
+    def test_load_caps_grinds_to_most_recent_n(self):
+        store = FakeStore()
+        # Many more items than MAX_GRINDS_PER_RUN, each a distinct second.
+        over = feed.MAX_GRINDS_PER_RUN + 50
+        base = int(NOW) - over
+        for i in range(over):
+            sk, item = self._grind_item(base + i, n=i)
+            store.items[sk] = feed.to_dynamo(item)
+        state = feed.load(store, FakeStore(), NOW)
+        self.assertEqual(len(state["grinds"]), feed.MAX_GRINDS_PER_RUN)
+        # The newest N are kept: the oldest grinds are dropped.
+        self.assertGreaterEqual(min(g["observed_utc"] for g in state["grinds"]),
+                                base + (over - feed.MAX_GRINDS_PER_RUN))
+
+    def test_load_is_a_noop_cap_for_small_stores(self):
+        store = FakeStore()
+        for i in range(5):
+            sk, item = self._grind_item(int(NOW) - 86400 * (5 - i), n=i)
+            store.items[sk] = feed.to_dynamo(item)
+        state = feed.load(store, FakeStore(), NOW)
+        self.assertEqual(len(state["grinds"]), 5)
+
+
 class ConversionTests(unittest.TestCase):
     def test_plain_round_trips(self):
         value = {"a": 1.5, "b": [2, 3.25], "c": {"d": 4}}

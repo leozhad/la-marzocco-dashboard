@@ -385,6 +385,31 @@ class GrindTests(unittest.TestCase):
         many = [dict(GRIND, shots_total=i) for i in range(60)]
         self.assertEqual(self.post(many)["statusCode"], 400)
 
+    def test_sub_second_observed_utc_collapses_onto_one_row(self):
+        # A compromised bridge used to turn each batch of 50 grinds into 50
+        # rows by nudging observed_utc by 0.001 s per grind -- enough runs
+        # pushed the collector past its 512 MB / 300 s budget. The sort key
+        # now rounds observed_utc to a whole second, so an attacker-crafted
+        # batch sharing the same (second, shots_total) overwrites itself.
+        batch = [dict(GRIND, observed_utc=1794194655.0 + k * 0.001)
+                 for k in range(50)]
+        r = self.post(batch)
+        self.assertEqual(r["statusCode"], 200)
+        self.assertEqual(json.loads(r["body"])["grinds_written"], 50)
+        keys = [k for k in self.table.items if k[1].startswith("grind#")]
+        self.assertEqual(len(keys), 1)
+
+    def test_distinct_whole_second_grinds_still_produce_distinct_rows(self):
+        # Legitimate grinds, one per real shot, must still accumulate normally.
+        self.post([dict(GRIND, observed_utc=1794194655.2, shots_total=2229),
+                   dict(GRIND, observed_utc=1794194660.0, shots_total=2230)])
+        keys = sorted(k[1] for k in self.table.items if k[1].startswith("grind#"))
+        self.assertEqual(len(keys), 2)
+        # Still 13-digit-millisecond-shaped so the collector's grind#<since_ms>
+        # prefix bound keeps working.
+        self.assertTrue(keys[0].startswith("grind#1794194655000"))
+        self.assertTrue(keys[1].startswith("grind#1794194660000"))
+
     def test_unweighed_grind_is_accepted(self):
         # ~7% of real grinds never settle a weight; that is data, not an error.
         g = {k: v for k, v in GRIND.items() if k != "measured_g"}

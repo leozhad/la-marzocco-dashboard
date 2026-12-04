@@ -46,6 +46,14 @@ MACHINE_PK = "machine"
 HISTORY_DAYS = 60
 RECENT_GRINDS_SHOWN = 12
 BRIDGE_STALE_AFTER_S = 30 * 60
+# Hard cap on how many grind rows the collector will pull into memory for one
+# run. The write path already collapses attacker-generated sub-second
+# duplicates onto a single row per (second, shots_total), but a defence in
+# depth keeps a Lambda OOM/timeout -- which attach()'s except Exception cannot
+# catch and which would stop the whole publish -- off the table even if the
+# write bound is ever regressed. Chosen well above any realistic 60-day grind
+# history (a few per day) and well below the 512 MB / 300 s collector budget.
+MAX_GRINDS_PER_RUN = 5000
 
 
 def feature_enabled() -> bool:
@@ -103,11 +111,34 @@ class Store:
         items = page.get("Items", [])
         return plain(items[0]) if items else None
 
-    def since(self, prefix: str, since_key: str) -> list[dict]:
-        """All items under a prefix from since_key onward, oldest first, paginated."""
+    def since(self, prefix: str, since_key: str,
+              max_items: int | None = None) -> list[dict]:
+        """Items under a prefix from since_key onward, oldest first, paginated.
+
+        When ``max_items`` is set, the query reads newest-first with Limit so
+        DynamoDB stops paginating once that many items have been collected, and
+        only the newest ``max_items`` rows are returned (still sorted oldest
+        first to preserve the caller's expected order). This caps the
+        collector's memory and CPU regardless of how many rows a compromised
+        writer has accumulated in the window.
+        """
         from boto3.dynamodb.conditions import Key  # noqa: PLC0415
 
         cond = Key("pk").eq(self.pk) & Key("sk").between(since_key, f"{prefix}~")
+        if max_items is not None and max_items > 0:
+            kwargs = {"KeyConditionExpression": cond,
+                      "ScanIndexForward": False, "Limit": max_items}
+            items: list = []
+            while True:
+                page = self.table.query(**kwargs)
+                items.extend(page.get("Items", []))
+                if len(items) >= max_items or "LastEvaluatedKey" not in page:
+                    break
+                kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+                kwargs["Limit"] = max_items - len(items)
+            items = items[:max_items]
+            items.reverse()  # back to oldest-first for downstream order
+            return [plain(i) for i in items]
         items, kwargs = [], {"KeyConditionExpression": cond}
         while True:
             page = self.table.query(**kwargs)
@@ -141,6 +172,15 @@ def persist_shots(store, recent_shots: list[dict]) -> int:
 
 def load(store, shot_store, now: float, machine_store=None) -> dict:
     since_ms = int((now - HISTORY_DAYS * 86400) * 1000)
+    try:
+        grinds = store.since("grind#", f"grind#{since_ms:013d}",
+                             max_items=MAX_GRINDS_PER_RUN)
+    except TypeError:
+        # Test fakes may still expose the pre-cap signature; fall back and cap
+        # in memory so the collector is bounded in every environment.
+        grinds = store.since("grind#", f"grind#{since_ms:013d}")
+        if len(grinds) > MAX_GRINDS_PER_RUN:
+            grinds = grinds[-MAX_GRINDS_PER_RUN:]
     return {
         "bags": store.get("bags").get("bags", []),
         "targets": store.get("targets"),
@@ -148,7 +188,7 @@ def load(store, shot_store, now: float, machine_store=None) -> dict:
         # From the collector's own partition: see MACHINE_PK.
         "scale_cache": machine_store.get("scale") if machine_store else None,
         "status": store.get("status"),
-        "grinds": store.since("grind#", f"grind#{since_ms:013d}"),
+        "grinds": grinds,
         "shots": shot_store.since("shot#", shot_key(since_ms)),
     }
 
