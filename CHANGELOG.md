@@ -14,7 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/feed_watchdog_test.py` covering alert transitions, diagnosis mapping, and e-mail rendering.
 
 ### Fixed
-- The dial-in advisor only suggests grind settings the E65S dial can be set to: even thousandths of a millimetre. The test probe is 0.006 mm instead of 0.005, fitted moves are rounded to the nearest 0.002 mm step without exceeding the 0.010 mm limit, and a move smaller than one step reads as "leave it".
+- The dial-in advisor only suggests grind settings the E65S dial can be set to: even thousandths of a millimetre. The test probe is 0.006 mm instead of 0.005, moves are rounded to the nearest 0.002 mm step, and a move smaller than one step reads as "leave it".
+- The grind response is fitted within each coffee (each bag centred on its own mean) instead of pooling raw points across bags, which let one coffee's speed pass for a grind effect and flattened the fit from about 11 to 3 g/s per mm.
+
+### Changed
+- No fixed 0.010 mm limit on a suggested move. When the current coffee has shots at settings either side of the target, the setting is read between them; otherwise the fitted response is followed as far as settings already measured plus one 0.006 mm test step, with a caveat when that stops it short.
 
 ### Documentation
 - Reroute architecture-diagram arrows so they no longer cross service labels, place step badges beside their flows, use Management & Governance colours for CloudWatch Logs, SSM, and CloudFormation, and export PNGs at 2x.

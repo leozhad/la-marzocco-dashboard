@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import advisor  # noqa: E402
 from advisor import (  # noqa: E402
-    DEFAULT_MAX_STEP_MM,
+    DEFAULT_PROBE_STEP_MM,
     Sample,
     advise,
     fit_sensitivity,
@@ -148,15 +148,29 @@ class AdviceTests(unittest.TestCase):
         self.assertLess(a.delta_mm, 0)
         self.assertIn("finer", a.headline)
 
-    def test_clamps_an_implausibly_large_step(self):
+    def test_a_far_extrapolation_stops_one_step_past_what_was_measured(self):
         # A shallow slope (+5 g/s per mm) measured on an earlier bag, against a new
-        # bag running far below target, implies a ~0.14 mm move. It must be clamped.
+        # bag running far below target, implies a ~0.14 mm move - far past the
+        # 0.020-0.024 mm ever measured. The line is a guess out there, so the
+        # move goes one test step past the measured settings and says so.
         samples = [sample(1.28, 0.020, bag="old"), sample(1.30, 0.024, bag="old")]
         samples += [sample(0.60, 0.024, bag="new") for _ in range(3)]
         a = advise(samples, target_ratio=2.0, target_time_s=28.0)
         self.assertEqual(a.status, "ok")
-        self.assertLessEqual(abs(a.delta_mm), DEFAULT_MAX_STEP_MM + 1e-9)
-        self.assertTrue(any("clamped" in c for c in a.caveats))
+        self.assertAlmostEqual(a.suggested_mm, 0.024 + DEFAULT_PROBE_STEP_MM)
+        self.assertTrue(any("past every setting measured" in c for c in a.caveats))
+
+    def test_a_big_move_inside_measured_ground_is_made_in_full(self):
+        # No fixed step limit: an old bag measured 0.020-0.080 mm at 10 g/s per
+        # mm, and the new bag at 0.078 is 0.36 g/s too fast. That is 0.036 mm
+        # finer, all of it inside settings already measured.
+        samples = [sample(0.5 + 10.0 * mm, mm, bag="old") for mm in (0.020, 0.050, 0.080)]
+        samples += [sample(36.0 / 28.0 + 0.36, 0.078, bag="new") for _ in range(3)]
+        a = advise(samples, target_ratio=2.0, target_time_s=28.0)
+        self.assertEqual(a.status, "ok")
+        self.assertAlmostEqual(a.delta_mm, -0.036)
+        self.assertAlmostEqual(a.suggested_mm, 0.042)
+        self.assertFalse(any("past every setting" in c for c in a.caveats))
 
     def test_new_bag_reuses_sensitivity_but_not_position(self):
         """Opening a bag resets where you are, not how far a millimetre moves you.
@@ -682,7 +696,6 @@ class EverySuggestionCanBeDialledIn(unittest.TestCase):
         if a.delta_mm is not None:
             self.assertTrue(on_the_dial(abs(a.delta_mm)),
                             f"{a.status}: a move of {a.delta_mm} is not on the dial")
-            self.assertLessEqual(abs(a.delta_mm), DEFAULT_MAX_STEP_MM + 1e-9)
 
     def test_the_probe_is_a_whole_number_of_dial_steps(self):
         for t in (22.0, 44.0):
@@ -693,11 +706,10 @@ class EverySuggestionCanBeDialledIn(unittest.TestCase):
             self.assertAlmostEqual(abs(a.delta_mm), 0.006)
 
     def test_fitted_moves_land_on_the_dial(self):
-        # Sweep the shot time across the slow and fast side of the window, at a
-        # slope that implies every size of move from a fraction of a step to
-        # well past the clamp.
-        # History lies on the same line as the current shots, so the fit is
-        # clean and each case reaches the fitted branch rather than the probe.
+        # Sweep the shot time across the slow and fast side of the window, at
+        # slopes that imply every size of move from a fraction of a step to far
+        # past the settings measured. History lies on the same line as the
+        # current shots, so every case is answered from evidence, not a probe.
         statuses = set()
         for slope in (3.05, 10.0, 47.0, 120.0):
             for t in range(18, 50):
@@ -712,20 +724,10 @@ class EverySuggestionCanBeDialledIn(unittest.TestCase):
                     self.assert_dialable(a)
         self.assertEqual(statuses, {"ok", "on_target"})
 
-    def test_the_real_reading_from_the_dashboard(self):
-        # data.json on 2026-12-10: 0.078 mm, 27.6 s, 3.05 g/s per mm, clamped.
-        history = [sample(1.0 + 3.05 * mm, mm) for mm in (0.058, 0.068)]
-        samples = history + [sample(36.0 / 27.6, 0.078, t=27.6) for _ in range(2)]
-        a = advise(samples, **self.WINDOW)
-        self.assertEqual(a.status, "ok")
-        self.assert_dialable(a)
-        self.assertLess(a.delta_mm, 0)
-
     def test_an_off_grid_reading_still_gets_a_dialable_setting(self):
         # Not expected from this grinder, but a stray odd reading must not be
-        # answered with another setting it cannot reach.
-        # Fitted moves (clamped, so rounding has to fall back inside the limit)
-        # and probes (no variation), both from 0.077.
+        # answered with another setting it cannot reach. Fitted moves and
+        # probes (no variation), both from 0.077.
         for t in (22.0, 27.0, 44.0):
             now = 36.0 / t
             fitted = [sample(now + 10.0 * (mm - 0.077), mm, t=t)
@@ -737,7 +739,6 @@ class EverySuggestionCanBeDialledIn(unittest.TestCase):
                     self.assertIn(a.status, ("ok", "need_probe"))
                     self.assertTrue(on_the_dial(a.suggested_mm), a.suggested_mm)
                     self.assertIn(f"{a.suggested_mm:.3f}", a.headline)
-                    self.assertLessEqual(abs(a.delta_mm), DEFAULT_MAX_STEP_MM + 1e-9)
 
     def test_an_unknown_setting_moves_in_whole_steps(self):
         history = [sample(1.0 + 10.0 * mm, mm) for mm in (0.068, 0.078)]
@@ -764,3 +765,88 @@ class EverySuggestionCanBeDialledIn(unittest.TestCase):
         self.assertEqual(advisor.snap_to_dial(0.0809), 0.080)
         self.assertEqual(advisor.snap_to_dial(0.068), 0.068)
         self.assertTrue(on_the_dial(advisor.snap_to_dial(0.083)))
+
+
+class TheMoveIsAsBigAsTheEvidence(unittest.TestCase):
+    """No fixed step limit: the size of a move comes from the shots.
+
+    The advisor used to cap every move at 0.010 mm. On 2026-12-10 that cap was
+    the only thing between the owner and "set it to 0.001 mm": the fit pooled
+    two coffees without separating them, came out at 3 g/s per mm, and put the
+    target 0.077 mm away. The cap hid the bad fit and gave a number that only
+    looked reasonable. The owner said a move can be bigger than 0.010 mm and the
+    algorithm should decide; deciding well means reading this coffee's own shots.
+    """
+
+    WINDOW = dict(target_yield_g=36.0, time_min_s=30.0, time_max_s=36.0)
+
+    # Intelligentsia Black Cat Classic Espresso, opened 2026-12-05: grind mm,
+    # yield g, time s, dose g. The two shots at 0.078 ran 32.0 s and 23.3 s.
+    DECEMBER = [(0.026, 36.1, 51.1, 17.17), (0.030, 31.8, 59.6, 16.84),
+                (0.040, 29.4, 59.5, 18.41), (0.058, 35.8, 49.4, 18.33),
+                (0.068, 36.1, 41.9, 18.20), (0.078, 36.7, 32.0, 18.50),
+                (0.078, 35.1, 23.3, 17.22)]
+    # The bag before it, pulled much finer, which is what flattened the fit.
+    AYLA = [(0.058, 37.0, 27.4, 18.45), (0.048, 35.4, 21.5, 18.48),
+            (0.038, 36.7, 24.9, 17.30), (0.028, 35.0, 24.0, 17.73),
+            (0.022, 35.6, 35.1, 17.47), (0.022, 35.6, 40.9, 17.35),
+            (0.026, 35.5, 37.4, 18.59), (0.036, 36.2, 33.0, 17.23),
+            (0.036, 36.8, 29.6, 17.89), (0.036, 35.5, 26.1, 17.75),
+            (0.026, 36.3, 32.0, 18.69), (0.026, 35.7, 26.9, 18.48)]
+
+    @staticmethod
+    def shots(rows, bag, start=0):
+        return [Sample(utc=float(start + i), dose_g=d, yield_g=y, time_s=t,
+                       grind_mm=mm, bag=bag) for i, (mm, y, t, d) in enumerate(rows)]
+
+    def real(self):
+        return self.shots(self.AYLA, "ayla") + self.shots(self.DECEMBER, "classic", 100)
+
+    def test_the_real_reading_is_read_between_this_coffees_shots(self):
+        # 0.068 mm ran 42 s and 0.078 mm ran 28 s on this bag, so 30-36 s is
+        # between them, about halfway, near 0.073: the nearest dial step is 0.072.
+        a = advise(self.real(), **self.WINDOW)
+        self.assertEqual(a.status, "ok")
+        self.assertEqual(a.headline, "Set the grind to 0.072 mm (0.006 finer)")
+        self.assertIn("0.068 mm ran 42 s and 0.078 mm ran 28 s", a.detail)
+        self.assertFalse(any("past every setting" in c for c in a.caveats))
+
+    def test_a_far_bracket_is_followed_all_the_way(self):
+        # Intermediate settings still fast, the crossing well away: the move is
+        # whatever the shots say, here 0.018 mm, not a capped 0.010.
+        rows = [(0.050, 36.0, 40.0, 18.0), (0.070, 36.0, 26.0, 18.0),
+                (0.078, 36.0, 24.0, 18.0), (0.078, 36.0, 24.0, 18.0)]
+        a = advise(self.shots(rows, "b"), **self.WINDOW)
+        self.assertEqual(a.status, "ok")
+        self.assertGreater(abs(a.delta_mm), 0.010)
+        self.assertLess(a.delta_mm, 0)
+        # Read between 0.050 (40 s) and 0.070 (26 s), not from the current setting.
+        self.assertIn("0.050 mm ran 40 s and 0.070 mm ran 26 s", a.detail)
+        self.assertTrue(0.050 < a.suggested_mm < 0.070, a.suggested_mm)
+
+    def test_a_slow_shot_brackets_coarser(self):
+        rows = [(0.040, 36.0, 26.0, 18.0), (0.030, 36.0, 44.0, 18.0),
+                (0.030, 36.0, 44.0, 18.0)]
+        a = advise(self.shots(rows, "b"), **self.WINDOW)
+        self.assertEqual(a.status, "ok")
+        self.assertGreater(a.delta_mm, 0)
+        self.assertTrue(0.030 < a.suggested_mm <= 0.040, a.suggested_mm)
+
+    def test_the_slope_is_measured_within_each_coffee(self):
+        # Two bags with the same 10 g/s per mm response but very different
+        # speeds, dialled in at different settings. Pooled raw, the fast fine
+        # bag and the slow coarse bag cancel the slope out; centred per bag,
+        # it is 10.
+        fast = [sample(2.0 + 10.0 * mm, mm, bag="fast") for mm in (0.020, 0.030)]
+        slow = [sample(0.2 + 10.0 * mm, mm, bag="slow") for mm in (0.070, 0.080)]
+        slope, _, note = fit_sensitivity(fast + slow)
+        self.assertAlmostEqual(slope, 10.0, places=6)
+        self.assertIn("within each coffee", note)
+
+    def test_a_bracket_on_another_coffee_is_not_used(self):
+        # Position is per coffee: another bag's 42 s at 0.068 says nothing
+        # about where this one lands.
+        other = self.shots([(0.068, 36.0, 42.0, 18.0)], "other")
+        now = self.shots([(0.078, 36.0, 25.0, 18.0)] * 3, "this", 10)
+        a = advise(other + now, **self.WINDOW)
+        self.assertNotIn("ran 42 s", a.detail)
