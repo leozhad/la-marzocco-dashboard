@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pipeline code-update step now refreshes every application function from the single deployment package.
 - `tests/feed_watchdog_test.py` covering alert transitions, diagnosis mapping, and e-mail rendering.
 
+### Fixed
+- The dial-in advisor only suggests grind settings the E65S dial can be set to: even thousandths of a millimetre. The test probe is 0.006 mm instead of 0.005, fitted moves are rounded to the nearest 0.002 mm step without exceeding the 0.010 mm limit, and a move smaller than one step reads as "leave it".
+
 ### Documentation
 - Reroute architecture-diagram arrows so they no longer cross service labels, place step badges beside their flows, use Management & Governance colours for CloudWatch Logs, SSM, and CloudFormation, and export PNGs at 2x.
 - Add the feed watchdog (EventBridge, Lambda, SSM, CloudWatch Logs, Bedrock, SES) to the application diagram and show the pipeline updating both Lambda functions from one package.
