@@ -45,6 +45,9 @@ These are the difference between advice and noise, and each is enforced below:
   chases noise and oscillates.
 * **Clamped steps.** A suggestion larger than the burrs can usefully resolve is
   reported as the clamped value, flagged.
+* **Settings the dial can reach.** The grinder only sets even thousandths of a
+  millimetre (0.026, 0.028, 0.030 ...), so every suggested setting is rounded onto
+  that grid. A suggestion the owner cannot dial in is not advice.
 * **Confounds are declared.** If the grind and the bag changed close together, the
   affected shots are excluded and the reason is reported.
 """
@@ -52,6 +55,7 @@ These are the difference between advice and noise, and each is enforced below:
 from __future__ import annotations
 
 import datetime as dt
+import math
 import statistics
 from dataclasses import dataclass, field
 
@@ -74,6 +78,11 @@ DEFAULT_OBSERVE_SKEW_S = 3 * 60
 DEFAULT_DEADBAND_MM = 0.002
 # Largest single suggestion, mm. Bigger moves should be made in stages.
 DEFAULT_MAX_STEP_MM = 0.010
+# The grinder's dial only sets even thousandths of a millimetre: 0.026, 0.028,
+# 0.030, never 0.027. Every setting the advisor names is rounded onto this grid,
+# because "set it to 0.083 mm" is a number the owner cannot dial in. Its recorded
+# settings agree: every disc_mm the bridge has reported is even.
+GRIND_STEP_MM = 0.002
 # Shots at the current setting to median over before trusting an observation.
 DEFAULT_MIN_SHOTS = 3
 # Shots within this many seconds of a bag change are treated as confounded.
@@ -236,6 +245,41 @@ def _window_text(low: float, high: float) -> str:
     return f"{low:.0f} s"
 
 
+def snap_to_dial(mm: float, step: float = GRIND_STEP_MM) -> float:
+    """The nearest setting the grinder's dial can actually be set to."""
+    return round(round(mm / step) * step, 4)
+
+
+def dial_move(current_mm: float | None, delta: float, max_step_mm: float,
+              step: float = GRIND_STEP_MM) -> float:
+    """Turn a wanted change into one the dial can make, in mm.
+
+    With the current setting known, the SETTING is rounded onto the grid and the
+    change is whatever gets there, so even a reading that somehow arrived off the
+    grid is answered with a setting that can be dialled. Without it, the change
+    itself is rounded to whole dial steps. Rounding never takes the move past
+    `max_step_mm`: if it would, it falls back one step towards where it started.
+    """
+    if current_mm is None:
+        move = snap_to_dial(delta, step)
+    else:
+        move = round(snap_to_dial(current_mm + delta, step) - current_mm, 4)
+    if abs(move) > max_step_mm + 1e-9:
+        move = round(move - math.copysign(step, move), 4)
+    return move
+
+
+def _probe_step(max_step_mm: float, step: float = GRIND_STEP_MM) -> float:
+    """A deliberate test move: about half the largest step, in whole dial steps.
+
+    Half of 0.010 mm is 0.005, which the dial cannot do, so this rounds up to
+    0.006 rather than down to 0.004: a probe exists to produce a change big
+    enough to measure, and the smaller choice is closer to the noise.
+    """
+    steps = max(1, math.ceil(max_step_mm / 2 / step - 1e-9))
+    return round(min(steps * step, max(step, max_step_mm)), 4)
+
+
 def advise(samples: list[Sample], target_ratio: float = 2.0,
            target_time_s: float = 28.0, *,
            target_yield_g: float | None = None,
@@ -392,9 +436,10 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
         # shot faster, so a shot that is already too fast goes finer. This used
         # to be `+ step` unconditionally - always coarser - which was wrong for
         # every probe on a fast shot.
-        step = max_step_mm / 2
+        step = _probe_step(max_step_mm)
         if observed_flow > target_flow:
             step = -step
+        step = dial_move(current_mm, step, max_step_mm)
         way = "finer" if step < 0 else "coarser"
         lead = (f"The response to grind changes cannot be trusted yet ({note})."
                 if wrong_sign else
@@ -465,12 +510,42 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
             sensitivity=round(slope, 3), shots_used=len(at_setting), caveats=caveats,
         )
 
-    if abs(delta) > max_step_mm:
+    implied = delta
+    clamped = abs(delta) > max_step_mm
+    if clamped:
         caveats.append(
             f"Implied change is {delta:+.4f} mm; clamped to {max_step_mm:.3f} mm. "
             "Move in stages and re-check rather than all at once."
         )
         delta = max_step_mm if delta > 0 else -max_step_mm
+
+    # Onto the dial. The deadband above is at least one dial step by default, so
+    # this only rounds the size of a move, never cancels one; a caller with a
+    # smaller deadband can still land on zero, and that is "leave it".
+    delta = dial_move(current_mm, delta, max_step_mm)
+    if delta == 0:
+        return Advice(
+            status="on_target",
+            headline=(f"Leave the grind at {current_mm:.3f} mm"
+                      if current_mm is not None else "Leave it where it is"),
+            detail=(
+                f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a "
+                f"target of {target_flow:.2f} g/s ({_window_text(low, high)}). "
+                f"The implied change is {implied:+.4f} mm, less than one "
+                f"{GRIND_STEP_MM:.3f} mm step on the grinder's dial."
+            ),
+            delta_mm=0.0, current_mm=current_mm, suggested_mm=current_mm,
+            observed_flow=round(observed_flow, 3), target_flow=round(target_flow, 3),
+            observed_time_s=round(observed_time, 1), target_time_s=aim_time,
+            time_min_s=low, time_max_s=high, target_yield_g=round(target_yield, 1),
+            sensitivity=round(slope, 3), shots_used=len(at_setting), caveats=caveats,
+        )
+    if clamped or abs(implied - delta) < 1e-6:
+        closes = f"{delta:+.3f} mm should close the gap."
+    else:
+        closes = (f"about {implied:+.4f} mm would close the gap, and {delta:+.3f} mm "
+                  f"is the nearest the dial can do in its {GRIND_STEP_MM:.3f} mm steps.")
+    direction = "coarser" if delta > 0 else "finer"
 
     return Advice(
         status="ok",
@@ -484,7 +559,7 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
             f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a target "
             f"of {target_flow:.2f} g/s ({_window_text(low, high)}). On {n_used} shots with "
             f"a recorded setting, this grinder moves about {slope:.2f} g/s per mm, so "
-            f"{delta:+.3f} mm should close the gap."
+            f"{closes}"
         ),
         delta_mm=round(delta, 4),
         suggested_mm=None if current_mm is None else round(current_mm + delta, 4),

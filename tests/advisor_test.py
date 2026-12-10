@@ -655,3 +655,112 @@ class TheProbeMovesTowardTheTarget(unittest.TestCase):
         self.assertEqual(a.status, "need_probe")
         self.assertGreater(a.delta_mm, 0)
         self.assertIn("coarser", a.headline)
+
+
+def on_the_dial(mm):
+    """True when mm is a setting the grinder can be set to: an even thousandth."""
+    thousandths = round(mm * 1000, 6)
+    return thousandths == int(thousandths) and int(thousandths) % 2 == 0
+
+
+class EverySuggestionCanBeDialledIn(unittest.TestCase):
+    """The grinder only sets even thousandths of a millimetre.
+
+    The owner's dial goes 0.026, 0.028, 0.030 - never 0.027 - and every
+    disc_mm the bridge has recorded is even. Before this, the probe moved half
+    of 0.010 mm, so "Set the grind to 0.083 mm as a test" was a real headline,
+    and a fitted move of 0.0037 mm became 0.0817: neither can be set.
+    """
+
+    WINDOW = dict(target_yield_g=36.0, time_min_s=30.0, time_max_s=36.0)
+
+    def assert_dialable(self, a):
+        if a.suggested_mm is not None:
+            self.assertTrue(on_the_dial(a.suggested_mm),
+                            f"{a.status}: {a.suggested_mm} is not on the dial")
+            self.assertIn(f"{a.suggested_mm:.3f}", a.headline)
+        if a.delta_mm is not None:
+            self.assertTrue(on_the_dial(abs(a.delta_mm)),
+                            f"{a.status}: a move of {a.delta_mm} is not on the dial")
+            self.assertLessEqual(abs(a.delta_mm), DEFAULT_MAX_STEP_MM + 1e-9)
+
+    def test_the_probe_is_a_whole_number_of_dial_steps(self):
+        for t in (22.0, 44.0):
+            samples = [sample(36.0 / t, 0.078, t=t) for _ in range(4)]
+            a = advise(samples, **self.WINDOW)
+            self.assertEqual(a.status, "need_probe")
+            self.assert_dialable(a)
+            self.assertAlmostEqual(abs(a.delta_mm), 0.006)
+
+    def test_fitted_moves_land_on_the_dial(self):
+        # Sweep the shot time across the slow and fast side of the window, at a
+        # slope that implies every size of move from a fraction of a step to
+        # well past the clamp.
+        # History lies on the same line as the current shots, so the fit is
+        # clean and each case reaches the fitted branch rather than the probe.
+        statuses = set()
+        for slope in (3.05, 10.0, 47.0, 120.0):
+            for t in range(18, 50):
+                now = 36.0 / t
+                history = [sample(now + slope * (mm - 0.078), mm, t=float(t))
+                           for mm in (0.072, 0.076)]
+                samples = history + [sample(now, 0.078, t=float(t)) for _ in range(3)]
+                a = advise(samples, **self.WINDOW)
+                statuses.add(a.status)
+                with self.subTest(slope=slope, t=t, status=a.status):
+                    self.assertNotEqual(a.status, "need_probe")
+                    self.assert_dialable(a)
+        self.assertEqual(statuses, {"ok", "on_target"})
+
+    def test_the_real_reading_from_the_dashboard(self):
+        # data.json on 2026-12-10: 0.078 mm, 27.6 s, 3.05 g/s per mm, clamped.
+        history = [sample(1.0 + 3.05 * mm, mm) for mm in (0.058, 0.068)]
+        samples = history + [sample(36.0 / 27.6, 0.078, t=27.6) for _ in range(2)]
+        a = advise(samples, **self.WINDOW)
+        self.assertEqual(a.status, "ok")
+        self.assert_dialable(a)
+        self.assertLess(a.delta_mm, 0)
+
+    def test_an_off_grid_reading_still_gets_a_dialable_setting(self):
+        # Not expected from this grinder, but a stray odd reading must not be
+        # answered with another setting it cannot reach.
+        # Fitted moves (clamped, so rounding has to fall back inside the limit)
+        # and probes (no variation), both from 0.077.
+        for t in (22.0, 27.0, 44.0):
+            now = 36.0 / t
+            fitted = [sample(now + 10.0 * (mm - 0.077), mm, t=t)
+                      for mm in (0.067, 0.071)]
+            for history in (fitted, []):
+                samples = history + [sample(now, 0.077, t=t) for _ in range(3)]
+                a = advise(samples, **self.WINDOW)
+                with self.subTest(t=t, status=a.status):
+                    self.assertIn(a.status, ("ok", "need_probe"))
+                    self.assertTrue(on_the_dial(a.suggested_mm), a.suggested_mm)
+                    self.assertIn(f"{a.suggested_mm:.3f}", a.headline)
+                    self.assertLessEqual(abs(a.delta_mm), DEFAULT_MAX_STEP_MM + 1e-9)
+
+    def test_an_unknown_setting_moves_in_whole_steps(self):
+        history = [sample(1.0 + 10.0 * mm, mm) for mm in (0.068, 0.078)]
+        samples = history + [sample(36.0 / 27.0, None, t=27.0) for _ in range(3)]
+        a = advise(samples, **self.WINDOW)
+        self.assertIsNone(a.suggested_mm)
+        self.assertTrue(on_the_dial(abs(a.delta_mm)), a.delta_mm)
+
+    def test_a_move_smaller_than_a_dial_step_is_leave_it(self):
+        # With the deadband turned down, a sub-step move rounds to nothing,
+        # and that must read as "leave it", not "set it to where it already is".
+        # 29 s is just outside 30-36; at 200 g/s per mm the implied move is
+        # about -0.0008 mm, under half a dial step.
+        now = 36.0 / 29.0
+        history = [sample(now + 200.0 * (mm - 0.078), mm, t=29.0) for mm in (0.074, 0.076)]
+        samples = history + [sample(now, 0.078, t=29.0) for _ in range(3)]
+        a = advise(samples, deadband_mm=0.0001, **self.WINDOW)
+        self.assertEqual(a.status, "on_target")
+        self.assertEqual(a.delta_mm, 0.0)
+        self.assertIn("Leave the grind at 0.078 mm", a.headline)
+
+    def test_snap_to_dial(self):
+        self.assertEqual(advisor.snap_to_dial(0.0817), 0.082)
+        self.assertEqual(advisor.snap_to_dial(0.0809), 0.080)
+        self.assertEqual(advisor.snap_to_dial(0.068), 0.068)
+        self.assertTrue(on_the_dial(advisor.snap_to_dial(0.083)))
