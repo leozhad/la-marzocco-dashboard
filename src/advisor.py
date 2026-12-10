@@ -57,6 +57,7 @@ These are the difference between advice and noise, and each is enforced below:
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import math
 import statistics
@@ -164,9 +165,16 @@ def join_shots(grinds, lm_shots, window_s: float = DEFAULT_MATCH_WINDOW_S,
     grind claimable only once. Requiring the grind to be strictly earlier looks
     like causality but is really an assumption about polling, and it silently
     dropped shots pulled straight after grinding.
+
+    Grinds and shots are both sorted by time, so a bisect over grinds locates
+    each shot's candidate window in O(log G) and the overall cost stays linear
+    in grinds+shots+matches rather than O(shots x grinds): the collector loads
+    every grind in a 60-day window, and a quadratic join over that list is what
+    a flooded partition turns into an updater-Lambda OOM/timeout.
     """
     grinds = sorted((g for g in grinds if g.get("type", "grind") == "grind"),
                     key=lambda g: g["observed_utc"])
+    grind_times = [g["observed_utc"] for g in grinds]
     out: list[Sample] = []
     # A grind produces one drink, so it may not be claimed twice. Without this,
     # widening the window to tolerate observation skew would let two shots a
@@ -174,15 +182,26 @@ def join_shots(grinds, lm_shots, window_s: float = DEFAULT_MATCH_WINDOW_S,
     claimed: set[int] = set()
     for shot in sorted(lm_shots, key=lambda s: s["time"]):
         t = shot["time"] / 1000.0
-        candidates = [(i, g) for i, g in enumerate(grinds)
-                      if i not in claimed
-                      and -skew_s <= t - g["observed_utc"] <= window_s]
-        if not candidates:
-            continue
+        # Candidate grinds are exactly those with observed_utc in
+        # [t - window_s, t + skew_s]. bisect picks out that slice in O(log G)
+        # rather than scanning every grind for every shot.
+        lo = bisect.bisect_left(grind_times, t - window_s)
+        hi = bisect.bisect_right(grind_times, t + skew_s)
         # Nearest in time, not simply the latest. With a tolerance on both sides
         # "latest" could reach past the shot and take the next drink's grind.
-        i, g = min(candidates, key=lambda pair: abs(t - pair[1]["observed_utc"]))
-        claimed.add(i)
+        best_i = -1
+        best_delta = None
+        for i in range(lo, hi):
+            if i in claimed:
+                continue
+            delta = abs(t - grind_times[i])
+            if best_delta is None or delta < best_delta:
+                best_delta = delta
+                best_i = i
+        if best_i < 0:
+            continue
+        g = grinds[best_i]
+        claimed.add(best_i)
         dose = g.get("measured_g") or g.get("target_g")
         if not dose or not shot.get("extraction_seconds") or not shot.get("dose_value"):
             continue
@@ -737,6 +756,30 @@ def active_bag_at(bags: list[dict], utc: float) -> dict | None:
         key=lambda b: b["opened_utc"],
     )
     return opened[-1] if opened else None
+
+
+def build_bag_timeline(bags: list[dict]) -> tuple[list[float], list[dict]]:
+    """Pre-sort the bag list once, so active_bag_at can be looked up with bisect.
+
+    Returns ``(opened_times, sorted_bags)``; feed either back into
+    :func:`active_bag_at_timeline`. The point is to avoid re-sorting the bag
+    list on every grind: a grinder flood can push the grind count into the tens
+    of thousands, and a per-grind ``sorted(bags)`` costs the collector enough
+    CPU to miss its 300 s budget.
+    """
+    opened = sorted((b for b in bags if b.get("opened_utc")),
+                    key=lambda b: b["opened_utc"])
+    times = [b["opened_utc"] for b in opened]
+    return times, opened
+
+
+def active_bag_at_timeline(times: list[float], sorted_bags: list[dict],
+                           utc: float) -> dict | None:
+    """active_bag_at against a precomputed timeline, in O(log bags)."""
+    if not sorted_bags:
+        return None
+    idx = bisect.bisect_right(times, utc) - 1
+    return sorted_bags[idx] if idx >= 0 else None
 
 
 def days_off_roast(bag: dict | None, utc: float) -> float | None:

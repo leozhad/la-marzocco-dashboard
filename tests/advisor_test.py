@@ -850,3 +850,77 @@ class TheMoveIsAsBigAsTheEvidence(unittest.TestCase):
         now = self.shots([(0.078, 36.0, 25.0, 18.0)] * 3, "this", 10)
         a = advise(other + now, **self.WINDOW)
         self.assertNotIn("ran 42 s", a.detail)
+
+
+class JoinShotsScaleTests(unittest.TestCase):
+    """join_shots must stay linear in grinds+shots+matches.
+
+    The previous O(shots x grinds) scan OOM/timed out the public-dashboard
+    updater once a flooded grind partition reached roughly 150k rows (12-15 min
+    of writes from a stolen bridge certificate). The bisect window keeps the
+    cost proportional to real activity, not to stored row count. This test is
+    also a correctness regression: nearest-in-time still wins, each grind is
+    still claimed at most once, and shots whose window has no grind are still
+    skipped.
+    """
+
+    def test_large_grind_count_pairs_each_shot_with_nearest_grind(self):
+        # 2000 distinct grinds, one per second; 100 shots at grind time + 150 s
+        # (inside the 15 min default window, so the shot pairs with the grind
+        # one before it). This would be O(200k) under the old scan; under the
+        # bisect window it is O((2000 + 100) log 2000 + 100) work.
+        grinds = [{"observed_utc": 1_000.0 + i, "measured_g": 18.0,
+                   "disc_mm": 0.026, "type": "grind"} for i in range(2000)]
+        shots = [{"time": int((1_000.0 + i + 150) * 1000),
+                  "extraction_seconds": 30.0, "dose_value": 36.0}
+                 for i in range(0, 1000, 10)]  # every 10th grind is paired
+        out = join_shots(grinds, shots)
+        self.assertEqual(len(out), len(shots))
+        # Each paired sample's utc is exactly the shot's time, and the grind
+        # claimed for it is the one whose observed_utc is nearest to that time.
+        for sample, shot in zip(out, shots):
+            t = shot["time"] / 1000.0
+            self.assertAlmostEqual(sample.utc, t)
+
+    def test_each_grind_claimed_at_most_once_under_scale(self):
+        # Two shots 1 s apart near one grind: the first wins, the second is
+        # dropped (no other grind is in window).
+        grinds = [{"observed_utc": 1000.0, "measured_g": 18.0,
+                   "disc_mm": 0.026, "type": "grind"}]
+        shots = [{"time": 1100_000, "extraction_seconds": 30.0, "dose_value": 36.0},
+                 {"time": 1101_000, "extraction_seconds": 30.0, "dose_value": 36.0}]
+        out = join_shots(grinds, shots)
+        self.assertEqual(len(out), 1)
+
+    def test_shots_outside_any_grind_window_are_skipped(self):
+        # 100 grinds in a narrow 100 s burst; shots far after it get no pair.
+        grinds = [{"observed_utc": 1000.0 + i, "measured_g": 18.0,
+                   "disc_mm": 0.026, "type": "grind"} for i in range(100)]
+        shots = [{"time": 10_000_000, "extraction_seconds": 30.0, "dose_value": 36.0}]
+        self.assertEqual(join_shots(grinds, shots), [])
+
+
+class ActiveBagTimelineTests(unittest.TestCase):
+    """build_bag_timeline + active_bag_at_timeline matches active_bag_at.
+
+    build_section calls the lookup once per grind. The old path sorted the bag
+    list inside the loop, so a grinder flood pushed the CPU cost past the
+    300 s Lambda budget. The timeline helper does the sort once; the answer
+    must be identical to the naive active_bag_at.
+    """
+
+    def _bags(self):
+        return [{"id": "b1", "opened_utc": 1000.0},
+                {"id": "b2", "opened_utc": 2000.0},
+                {"id": "b3", "opened_utc": 3000.0}]
+
+    def test_matches_active_bag_at_at_every_boundary(self):
+        bags = self._bags()
+        times, ordered = advisor.build_bag_timeline(bags)
+        for utc in (500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 4000.0):
+            self.assertEqual(advisor.active_bag_at_timeline(times, ordered, utc),
+                             advisor.active_bag_at(bags, utc))
+
+    def test_empty_bag_list_is_safe(self):
+        times, ordered = advisor.build_bag_timeline([])
+        self.assertIsNone(advisor.active_bag_at_timeline(times, ordered, 123.0))

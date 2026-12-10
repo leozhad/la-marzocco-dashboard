@@ -36,8 +36,13 @@ class FakeStore:
         keys = sorted(k for k in self.items if k.startswith(prefix))
         return feed.plain(self.items[keys[-1]]) if keys else None
 
-    def since(self, prefix, since_key):
+    def since(self, prefix, since_key, limit=None):
         keys = sorted(k for k in self.items if k.startswith(prefix) and k >= since_key)
+        if limit is not None:
+            # Match Store.since(limit=...): keep the newest ``limit`` rows and
+            # return them oldest-first, so the collector sees the same shape it
+            # would in production against a capped DynamoDB query.
+            keys = keys[-limit:]
         return [feed.plain(self.items[k]) for k in keys]
 
 
@@ -483,7 +488,7 @@ class ScaleCachePartitionTest(unittest.TestCase):
             def put(self, item):
                 seen.setdefault(self.name, []).append(item)
 
-            def since(self, prefix, since_key):
+            def since(self, prefix, since_key, limit=None):
                 return []
 
         owner, shots, machine = Recorder("owner"), Recorder("shots"), Recorder("machine")
@@ -494,3 +499,78 @@ class ScaleCachePartitionTest(unittest.TestCase):
         self.assertIn("machine", seen, "the cache was not written to the machine store")
         self.assertEqual(seen["machine"][0]["sk"], "scale")
         self.assertNotIn("owner", seen, "something was written to the owner partition")
+
+
+class GrindCapTests(unittest.TestCase):
+    """The collector must bound the work it does on bridge-written grinds.
+
+    The /api/device route accepts up to 50 grinds per request and only caps
+    stage rate, with no per-day or total quota, no TTL and no delete path. A
+    stolen bridge certificate can therefore write hundreds of thousands of
+    grind# rows into the 60-day window the collector reads. Without a cap the
+    512 MB / 300 s updater Lambda materialises every row twice (Store.since +
+    plain()) and runs an O(shots*grinds) join, which OOM-kills or times out
+    the invocation BEFORE upload_to_s3 and freezes the public dashboard for up
+    to 60 days (HISTORY_DAYS).
+    """
+
+    class CountingStore(FakeStore):
+        """FakeStore that records every since() call so we can assert the cap."""
+
+        def __init__(self, items=None):
+            super().__init__(items)
+            self.since_calls = []
+
+        def since(self, prefix, since_key, limit=None):
+            self.since_calls.append({"prefix": prefix, "limit": limit})
+            return super().since(prefix, since_key, limit=limit)
+
+    def test_store_since_limit_keeps_the_newest_in_oldest_first_order(self):
+        # Write grind rows at distinct observed_utc, then ask for a cap of 5.
+        store = FakeStore()
+        for i in range(20):
+            observed = 1_000_000 + i
+            store.items[f"grind#{int(observed * 1000):013d}#{i}"] = feed.to_dynamo({
+                "observed_utc": observed, "n": i,
+            })
+        got = store.since("grind#", "grind#0000000000000", limit=5)
+        self.assertEqual(len(got), 5)
+        # Newest five rows, returned oldest-first so the contract matches the
+        # uncapped read every existing caller relies on.
+        self.assertEqual([g["n"] for g in got], [15, 16, 17, 18, 19])
+
+    def test_load_caps_grinds_at_max_grinds_in_window(self):
+        # Below the cap: unchanged behaviour.
+        store = self.CountingStore()
+        for i in range(10):
+            observed = NOW - i
+            store.items[f"grind#{int(observed * 1000):013d}#{i}"] = feed.to_dynamo({
+                "observed_utc": observed, "n": i, "measured_g": 18.0, "target_g": 18.0,
+            })
+        state = feed.load(store, FakeStore(), NOW)
+        self.assertEqual(len(state["grinds"]), 10)
+        # The grind query must have been issued with the MAX_GRINDS_IN_WINDOW
+        # cap so a flooded partition cannot allocate without bound.
+        grind_call = next(c for c in store.since_calls if c["prefix"] == "grind#")
+        self.assertEqual(grind_call["limit"], feed.MAX_GRINDS_IN_WINDOW)
+
+    def test_build_section_survives_a_flooded_grind_partition(self):
+        # Simulate a flood: write about 4x MAX_GRINDS_IN_WINDOW grind rows into
+        # the espresso partition and build the section. The section must come
+        # back with the capped count, and allocation must stay bounded (we only
+        # ever see MAX_GRINDS_IN_WINDOW grinds in memory, not the raw row
+        # count).
+        store = self.CountingStore()
+        flood = feed.MAX_GRINDS_IN_WINDOW * 4
+        for i in range(flood):
+            observed = NOW - i * 0.004
+            store.items[f"grind#{int(observed * 1000):013d}#{i}"] = feed.to_dynamo({
+                "observed_utc": observed, "shots_total": 1000 + i,
+                "source": "delta", "measured_g": 18.0, "target_g": 18.0,
+                "disc_mm": 0.028,
+            })
+        state = feed.load(store, FakeStore(), NOW)
+        self.assertEqual(len(state["grinds"]), feed.MAX_GRINDS_IN_WINDOW)
+        section = feed.build_section(state, NOW)
+        self.assertTrue(section["available"])
+        self.assertEqual(section["grinds_in_window"], feed.MAX_GRINDS_IN_WINDOW)
