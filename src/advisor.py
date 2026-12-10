@@ -27,7 +27,8 @@ every bag that has grind variation. `intercept` is a property of the coffee and 
 fitted per bag, which is why bag markers matter: without them a bean change is
 attributed to the grind change that happened near it.
 
-A suggestion is then simply:
+When the current coffee has already been pulled at settings either side of the
+target, the setting is read between those two directly. Otherwise:
 
     delta_grind = (target_flow - observed_flow) / sensitivity
 
@@ -43,8 +44,10 @@ These are the difference between advice and noise, and each is enforced below:
   setting.
 * **A deadband.** Inside it, the answer is "leave it alone". Without this the advisor
   chases noise and oscillates.
-* **Clamped steps.** A suggestion larger than the burrs can usefully resolve is
-  reported as the clamped value, flagged.
+* **Moves as big as the evidence, no bigger.** There is no fixed step limit.
+  Where this coffee's own shots straddle the target, the answer is read between
+  them; otherwise the fitted slope is followed as far as settings that have been
+  measured, and one test step past them, flagged.
 * **Settings the dial can reach.** The grinder only sets even thousandths of a
   millimetre (0.026, 0.028, 0.030 ...), so every suggested setting is rounded onto
   that grid. A suggestion the owner cannot dial in is not advice.
@@ -76,8 +79,10 @@ DEFAULT_MATCH_WINDOW_S = 15 * 60
 DEFAULT_OBSERVE_SKEW_S = 3 * 60
 # Smallest grind step worth suggesting, mm. Below this, say "no change".
 DEFAULT_DEADBAND_MM = 0.002
-# Largest single suggestion, mm. Bigger moves should be made in stages.
-DEFAULT_MAX_STEP_MM = 0.010
+# A deliberate test move, mm, when there is no usable slope; also how far past
+# the settings already measured a fitted move may reach. Three dial steps: big
+# enough to show up against shot-to-shot noise, small enough not to lose a shot.
+DEFAULT_PROBE_STEP_MM = 0.006
 # The grinder's dial only sets even thousandths of a millimetre: 0.026, 0.028,
 # 0.030, never 0.027. Every setting the advisor names is rounded onto this grid,
 # because "set it to 0.083 mm" is a number the owner cannot dial in. Its recorded
@@ -199,12 +204,18 @@ def join_shots(grinds, lm_shots, window_s: float = DEFAULT_MATCH_WINDOW_S,
 
 
 def fit_sensitivity(samples: list[Sample]) -> tuple[float | None, int, str]:
-    """Pooled flow-vs-grind slope, g/s per mm.
+    """Flow-vs-grind slope, g/s per mm, measured WITHIN each coffee.
 
     Returns (slope, shots_used, note). slope is None when the data cannot identify
     it, which is the normal state until the grind has been deliberately varied.
-    Within each bag, settings are reduced to their median flow before fitting, so a
-    bag with many shots at one setting cannot dominate.
+
+    Each bag's settings are reduced to their median flow, so a setting with many
+    shots cannot dominate, and each bag is centred on its own mean before the
+    bags are pooled. That centring is the model in the module docstring - one
+    slope for the burrs, an intercept per coffee - made true. Pooling the raw
+    points instead lets one coffee's speed pass for a grind effect: a fast bag
+    dialled in fine and a slow bag dialled in coarse look, pooled, like a grind
+    change that barely moves the shot.
     """
     usable = [s for s in samples if s.grind_mm is not None and not s.confounded]
     if len(usable) < 2:
@@ -214,28 +225,29 @@ def fit_sensitivity(samples: list[Sample]) -> tuple[float | None, int, str]:
     for s in usable:
         by_bag.setdefault(s.bag, {}).setdefault(round(s.grind_mm or 0, 4), []).append(s.flow)
 
-    pairs: list[tuple[float, float]] = []
+    num = den = 0.0
+    points = 0
     for settings in by_bag.values():
         if len(settings) < 2:
             continue  # one setting in this bag tells us nothing about the slope
-        for mm, flows in settings.items():
-            pairs.append((mm, statistics.median(flows)))
+        pts = [(mm, statistics.median(flows)) for mm, flows in settings.items()]
+        mean_x = statistics.fmean(x for x, _ in pts)
+        mean_y = statistics.fmean(y for _, y in pts)
+        num += sum((x - mean_x) * (y - mean_y) for x, y in pts)
+        den += sum((x - mean_x) ** 2 for x, _ in pts)
+        points += len(pts)
 
-    if len(pairs) < 2:
+    if points < 2:
         return None, len(usable), (
             "every shot so far is at the same grind setting, so the response to a "
             "grind change cannot be measured yet"
         )
-
-    mean_x = statistics.fmean(x for x, _ in pairs)
-    mean_y = statistics.fmean(y for _, y in pairs)
-    denom = sum((x - mean_x) ** 2 for x, _ in pairs)
-    if denom == 0:
+    if den == 0:
         return None, len(usable), "no grind variation to fit against"
-    slope = sum((x - mean_x) * (y - mean_y) for x, y in pairs) / denom
+    slope = num / den
     if slope == 0:
         return None, len(usable), "measured response to grind changes is zero so far"
-    return slope, len(usable), f"fitted across {len(pairs)} grind settings"
+    return slope, len(usable), f"fitted within each coffee across {points} grind settings"
 
 
 def _window_text(low: float, high: float) -> str:
@@ -250,34 +262,79 @@ def snap_to_dial(mm: float, step: float = GRIND_STEP_MM) -> float:
     return round(round(mm / step) * step, 4)
 
 
-def dial_move(current_mm: float | None, delta: float, max_step_mm: float,
+def dial_move(current_mm: float | None, delta: float,
               step: float = GRIND_STEP_MM) -> float:
     """Turn a wanted change into one the dial can make, in mm.
 
     With the current setting known, the SETTING is rounded onto the grid and the
     change is whatever gets there, so even a reading that somehow arrived off the
     grid is answered with a setting that can be dialled. Without it, the change
-    itself is rounded to whole dial steps. Rounding never takes the move past
-    `max_step_mm`: if it would, it falls back one step towards where it started.
+    itself is rounded to whole dial steps.
     """
     if current_mm is None:
-        move = snap_to_dial(delta, step)
-    else:
-        move = round(snap_to_dial(current_mm + delta, step) - current_mm, 4)
-    if abs(move) > max_step_mm + 1e-9:
-        move = round(move - math.copysign(step, move), 4)
-    return move
+        return snap_to_dial(delta, step)
+    return round(snap_to_dial(current_mm + delta, step) - current_mm, 4)
 
 
-def _probe_step(max_step_mm: float, step: float = GRIND_STEP_MM) -> float:
-    """A deliberate test move: about half the largest step, in whole dial steps.
+@dataclass
+class Bracket:
+    """Two settings on this coffee whose shots fall either side of the target."""
 
-    Half of 0.010 mm is 0.005, which the dial cannot do, so this rounds up to
-    0.006 rather than down to 0.004: a probe exists to produce a change big
-    enough to measure, and the smaller choice is closer to the noise.
+    near_mm: float
+    near_flow: float
+    near_time_s: float
+    near_shots: int
+    far_mm: float
+    far_flow: float
+    far_time_s: float
+    far_shots: int
+    estimate_mm: float
+
+    @property
+    def slope(self) -> float:
+        return (self.far_flow - self.near_flow) / (self.far_mm - self.near_mm)
+
+
+def find_bracket(samples: list[Sample], current_mm: float | None,
+                 observed_flow: float, observed_time_s: float, shots_now: int,
+                 target_flow: float) -> Bracket | None:
+    """Where this coffee's own shots say the target is, when they straddle it.
+
+    Walks from the current setting in the direction the shot needs to go -
+    finer for a fast shot, coarser for a slow one - through the settings this
+    bag has been pulled at, and stops at the first pair whose flows fall either
+    side of the target. The answer is read between those two, in proportion.
+
+    This comes before any fitted slope because it needs no straight line across
+    the whole range: it uses the two nearest measurements of THIS coffee, which
+    is the most direct evidence there is. On 2026-12-10 the pooled fit put
+    0.078 mm a 0.077 mm move from the target, which is no gap at all, while
+    0.068 mm had run 42 s and 0.078 mm 28 s on the same bag - the target is
+    between them.
     """
-    steps = max(1, math.ceil(max_step_mm / 2 / step - 1e-9))
-    return round(min(steps * step, max(step, max_step_mm)), 4)
+    if current_mm is None:
+        return None
+    table: dict[float, list[Sample]] = {}
+    for s in samples:
+        if s.grind_mm is not None and not s.confounded:
+            table.setdefault(round(s.grind_mm, 4), []).append(s)
+    finer = observed_flow > target_flow
+    here = round(current_mm, 4)
+    walk = sorted((mm for mm in table if (mm < here if finer else mm > here)),
+                  reverse=finer)
+    prev = (here, observed_flow, observed_time_s, shots_now)
+    for mm in walk:
+        shots = table[mm]
+        flow = statistics.median(s.flow for s in shots)
+        time_s = statistics.median(s.time_s for s in shots)
+        crossed = flow <= target_flow if finer else flow >= target_flow
+        if crossed:
+            span = flow - prev[1]
+            share = (target_flow - prev[1]) / span if span else 0.5
+            return Bracket(*prev, mm, flow, time_s, len(shots),
+                           estimate_mm=prev[0] + share * (mm - prev[0]))
+        prev = (mm, flow, time_s, len(shots))
+    return None
 
 
 def advise(samples: list[Sample], target_ratio: float = 2.0,
@@ -286,7 +343,7 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
            time_min_s: float | None = None,
            time_max_s: float | None = None,
            deadband_mm: float = DEFAULT_DEADBAND_MM,
-           max_step_mm: float = DEFAULT_MAX_STEP_MM,
+           probe_step_mm: float = DEFAULT_PROBE_STEP_MM,
            min_shots: int = DEFAULT_MIN_SHOTS,
            bag_names: dict[str, str] | None = None) -> Advice:
     """Recommend a grind change for the next shot.
@@ -308,6 +365,16 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
     seconds off reads as needing a correction, so the advice never settles and
     every reading invites a change - which is how you chase noise down a hole.
     With a window, a 33 second shot against 30-36 is simply correct.
+
+    How far to move has no fixed limit. In order of evidence:
+
+    1. Between two settings this coffee has already been pulled at, when their
+       shots fall either side of the target (`find_bracket`).
+    2. Along the slope fitted within each coffee, as far as the settings that
+       have been measured, plus one test step beyond them. Past what has been
+       measured the straight line is a guess, so the move stops one step into
+       new ground and the next shots there say where it really lands.
+    3. A test move of `probe_step_mm` when there is no usable slope.
     """
     caveats: list[str] = []
     if not samples:
@@ -378,18 +445,10 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
     slowest_ok_flow = target_yield / high
     fastest_ok_flow = target_yield / low
     in_window = slowest_ok_flow <= observed_flow <= fastest_ok_flow
+    lead = (f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a "
+            f"target of {target_flow:.2f} g/s ({_window_text(low, high)}).")
 
-    # Checked before the sensitivity fit, not after, because a shot that is
-    # already right needs no grinder model at all. Asking for a deliberate probe
-    # move - "change the grind and pull three more" - when the shot is landing in
-    # the window is actively bad advice: it breaks something that works in order
-    # to learn a number only needed for fixing it.
-    if in_window:
-        detail = (
-            f"Flow is {observed_flow:.2f} g/s. That is {observed_yield:.1f} g in "
-            f"{observed_time:.0f} s, inside the {_window_text(low, high)} window "
-            f"for {target_yield:.0f} g, so there is nothing to change."
-        )
+    def leave(detail: str, sensitivity: float | None = None) -> Advice:
         return Advice(
             status="on_target",
             headline=(f"Leave the grind at {current_mm:.3f} mm"
@@ -399,153 +458,163 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
             observed_flow=round(observed_flow, 3), target_flow=round(target_flow, 3),
             observed_time_s=round(observed_time, 1), target_time_s=aim_time,
             time_min_s=low, time_max_s=high, target_yield_g=round(target_yield, 1),
+            sensitivity=None if sensitivity is None else round(sensitivity, 3),
             shots_used=len(at_setting), caveats=caveats,
         )
 
-    slope, n_used, note = fit_sensitivity(samples)
-
-    # THE SIGN IS PHYSICS, NOT A FIT PARAMETER. A finer grind (fewer mm) puts
-    # more resistance in the puck and SLOWS the shot, so flow must rise with mm
-    # and a usable slope is positive. A negative one cannot be the grinder's
-    # response; it is something else moving at the same time as the grind -
-    # channeling as the grind gets very fine, a lighter dose, a new coffee.
+    # Checked before any grinder model, because a shot that is already right
+    # needs none. Asking for a deliberate probe move - "change the grind and pull
+    # three more" - when the shot is landing in the window is actively bad
+    # advice: it breaks something that works in order to learn a number only
+    # needed for fixing it.
     #
-    # Found on 2026-11-20: four shots on a new bag at 0.058, 0.048, 0.038 and
-    # 0.028 mm ran 27.4, 21.5, 24.9 and 24.0 s - finer and finer, never slower -
-    # and the doses fell from 18.45 g to 17.3 g on the way. The fit came out at
-    # -2.68 g/s per mm, and dividing a "too fast" gap by a negative slope
-    # flipped the advice: a 24 s shot against a 30-36 s window was told to go
-    # 0.010 mm COARSER. Acting on that would have made it faster still.
-    #
-    # So a wrong-signed slope is not used at all. The advisor falls back to the
-    # probe below, in the physically right direction, and says why.
-    wrong_sign = slope is not None and slope <= 0
-    if wrong_sign:
-        note = (f"going finer has not slowed these shots - the fitted response is "
-                f"{slope:+.2f} g/s per mm, the wrong way round for a grinder - so it "
-                f"is not used. That usually means something else changed with the "
-                f"grind: channeling at a very fine setting, a lighter dose, or a "
-                f"new coffee")
-        caveats = caveats + [
-            "Finer has not been slowing these shots, which the grind alone cannot "
-            "do. Check the dose and the puck preparation before going finer still."]
-        slope = None
+    # Tested as a flow band rather than on the observed time. Time alone does
+    # not say the shot was right: a 30.8 g shot in 33 s sits dead centre of
+    # 30-36 and is 5 g short. Requiring the flow to fall between "the target
+    # weight at the slow end of the window" and "the target weight at the fast
+    # end" requires both the weight and the clock to be right together.
+    if in_window:
+        return leave(
+            f"Flow is {observed_flow:.2f} g/s. That is {observed_yield:.1f} g in "
+            f"{observed_time:.0f} s, inside the {_window_text(low, high)} window "
+            f"for {target_yield:.0f} g, so there is nothing to change.")
 
-    if slope is None:
-        # Toward the target, never by default in one direction. Coarser makes a
-        # shot faster, so a shot that is already too fast goes finer. This used
-        # to be `+ step` unconditionally - always coarser - which was wrong for
-        # every probe on a fast shot.
-        step = _probe_step(max_step_mm)
-        if observed_flow > target_flow:
-            step = -step
-        step = dial_move(current_mm, step, max_step_mm)
-        way = "finer" if step < 0 else "coarser"
-        lead = (f"The response to grind changes cannot be trusted yet ({note})."
-                if wrong_sign else
-                f"The grind setting has not varied enough to measure how this grinder "
-                f"responds ({note}).")
-        return Advice(
-            status="need_probe",
-            headline=(f"Set the grind to {current_mm + step:.3f} mm as a test "
-                      f"({abs(step):.3f} {way})"
-                      if current_mm is not None
-                      else f"Try {abs(step):.3f} mm {way} as a test"),
-            detail=(
-                f"{lead} Rather than guess, go about {abs(step):.3f} mm {way}, pull "
-                f"two or three shots, and a real estimate becomes possible. Flow is "
-                f"currently {observed_flow:.2f} g/s ({observed_time:.0f} s) against a "
-                f"target of {target_flow:.2f} g/s ({_window_text(low, high)})."
-            ),
-            delta_mm=step,
-            suggested_mm=None if current_mm is None else round(current_mm + step, 4),
-            current_mm=current_mm,
-            observed_flow=round(observed_flow, 3),
-            target_flow=round(target_flow, 3),
-            observed_time_s=round(observed_time, 1),
-            target_time_s=aim_time,
-            time_min_s=low, time_max_s=high,
-            target_yield_g=round(target_yield, 1),
-            shots_used=len(at_setting),
-            caveats=caveats,
-        )
+    bracket = find_bracket(in_bag, current_mm, observed_flow, observed_time,
+                           len(at_setting), target_flow)
+    if bracket is not None:
+        delta = bracket.estimate_mm - current_mm
+        slope = bracket.slope
+        finer_side, coarser_side = sorted(
+            ((bracket.near_mm, bracket.near_time_s), (bracket.far_mm, bracket.far_time_s)))
+        reasoning = (
+            f"On this coffee {finer_side[0]:.3f} mm ran {finer_side[1]:.0f} s and "
+            f"{coarser_side[0]:.3f} mm ran {coarser_side[1]:.0f} s, so "
+            f"{_window_text(low, high)} sits between them, at about "
+            f"{bracket.estimate_mm:.4f} mm.")
+        thin = [f"{mm:.3f} mm" for mm, n in ((bracket.near_mm, bracket.near_shots),
+                                             (bracket.far_mm, bracket.far_shots))
+                if n < min_shots and abs(mm - current_mm) > 1e-9]
+        if thin:
+            caveats.append(
+                f"The estimate leans on few shots at {' and '.join(thin)}; the next "
+                "shots will firm it up.")
+    else:
+        slope, n_used, note = fit_sensitivity(samples)
 
-    delta = (target_flow - observed_flow) / slope
-    direction = "coarser" if delta > 0 else "finer"
+        # THE SIGN IS PHYSICS, NOT A FIT PARAMETER. A finer grind (fewer mm)
+        # puts more resistance in the puck and SLOWS the shot, so flow must rise
+        # with mm and a usable slope is positive. A negative one cannot be the
+        # grinder's response; it is something else moving at the same time as
+        # the grind - channeling as the grind gets very fine, a lighter dose, a
+        # new coffee.
+        #
+        # Found on 2026-11-20: four shots on a new bag at 0.058, 0.048, 0.038
+        # and 0.028 mm ran 27.4, 21.5, 24.9 and 24.0 s - finer and finer, never
+        # slower - and the doses fell from 18.45 g to 17.3 g on the way. The fit
+        # came out negative, and dividing a "too fast" gap by a negative slope
+        # flipped the advice: a 24 s shot against a 30-36 s window was told to
+        # go COARSER. So a wrong-signed slope is not used at all; the advisor
+        # falls back to the probe below, in the physically right direction.
+        wrong_sign = slope is not None and slope <= 0
+        if wrong_sign:
+            note = (f"going finer has not slowed these shots - the fitted response "
+                    f"is {slope:+.2f} g/s per mm, the wrong way round for a grinder - "
+                    f"so it is not used. That usually means something else changed "
+                    f"with the grind: channeling at a very fine setting, a lighter "
+                    f"dose, or a new coffee")
+            caveats = caveats + [
+                "Finer has not been slowing these shots, which the grind alone cannot "
+                "do. Check the dose and the puck preparation before going finer still."]
+            slope = None
 
-    # Inside the window there is nothing to correct, whatever the arithmetic says
-    # the implied change is: a 33 second shot against 30-36 is right, and moving
-    # the grind 0.004 mm "towards" the middle of a window it is already inside is
-    # noise presented as advice.
-    #
-    # Tested as a flow band rather than on the observed time, which is the
-    # correction that matters. Time alone does not say the shot was right: a
-    # 30.8 g shot in 33 s sits dead centre of 30-36 and is 5 g short, and
-    # checking the clock would have called it on target. Flow is yield over
-    # time, so requiring the flow to fall between "the target weight at the slow
-    # end of the window" and "the target weight at the fast end" requires both
-    # the weight and the clock to be right together.
-    #
-    # When the scale is driving the yield this is close to equivalent, since the
-    # machine stops at the weight and only the time is free. It stops being
-    # equivalent exactly when the scale is not in control, which is when the
-    # looser check would start quietly passing bad shots.
+        if slope is None:
+            # Toward the target, never by default in one direction. Coarser makes
+            # a shot faster, so a shot that is already too fast goes finer.
+            step = probe_step_mm if observed_flow < target_flow else -probe_step_mm
+            step = dial_move(current_mm, step)
+            way = "finer" if step < 0 else "coarser"
+            why = (f"The response to grind changes cannot be trusted yet ({note})."
+                   if wrong_sign else
+                   f"The grind setting has not varied enough to measure how this "
+                   f"grinder responds ({note}).")
+            return Advice(
+                status="need_probe",
+                headline=(f"Set the grind to {current_mm + step:.3f} mm as a test "
+                          f"({abs(step):.3f} {way})"
+                          if current_mm is not None
+                          else f"Try {abs(step):.3f} mm {way} as a test"),
+                detail=(
+                    f"{why} Rather than guess, go about {abs(step):.3f} mm {way}, pull "
+                    f"two or three shots, and a real estimate becomes possible. Flow "
+                    f"is currently {observed_flow:.2f} g/s ({observed_time:.0f} s) "
+                    f"against a target of {target_flow:.2f} g/s "
+                    f"({_window_text(low, high)})."
+                ),
+                delta_mm=step,
+                suggested_mm=None if current_mm is None else round(current_mm + step, 4),
+                current_mm=current_mm,
+                observed_flow=round(observed_flow, 3),
+                target_flow=round(target_flow, 3),
+                observed_time_s=round(observed_time, 1),
+                target_time_s=aim_time,
+                time_min_s=low, time_max_s=high,
+                target_yield_g=round(target_yield, 1),
+                shots_used=len(at_setting),
+                caveats=caveats,
+            )
+
+        delta = (target_flow - observed_flow) / slope
+        reasoning = (f"On {n_used} shots with a recorded setting, this grinder moves "
+                     f"about {slope:.2f} g/s per mm, so {delta:+.4f} mm should close "
+                     f"the gap.")
+
+        # Past every setting that has been measured, the straight line is a
+        # guess, and one that can run anywhere: a shallow fit once put the
+        # target 0.077 mm away from 0.078 mm, next to touching burrs. So the
+        # move goes as far as the evidence reaches and one test step beyond
+        # it, and the shots there extend the evidence for the next reading.
+        measured = [s.grind_mm for s in samples
+                    if s.grind_mm is not None and not s.confounded]
+        lo, hi = min(measured), max(measured)
+        if current_mm is not None:
+            wanted = current_mm + delta
+            limit = None
+            if wanted > hi + probe_step_mm:
+                limit = hi + probe_step_mm
+            elif wanted < max(lo - probe_step_mm, GRIND_STEP_MM):
+                limit = max(lo - probe_step_mm, GRIND_STEP_MM)
+            if limit is not None:
+                caveats.append(
+                    f"The fitted line puts the target at {wanted:.3f} mm, past every "
+                    f"setting measured so far ({lo:.3f}-{hi:.3f} mm). The suggestion "
+                    f"stops one test step beyond them, at {snap_to_dial(limit):.3f} mm; "
+                    "the shots there will show how much further to go.")
+                delta = limit - current_mm
+        else:
+            reach = (hi - lo) + probe_step_mm
+            if abs(delta) > reach:
+                caveats.append(
+                    f"The fitted line implies {delta:+.3f} mm, more than the "
+                    f"{hi - lo:.3f} mm span of settings measured so far; the move "
+                    "stops one test step past that.")
+                delta = math.copysign(reach, delta)
+
     # Out of the window, but by less than the grinder can usefully be moved.
     if abs(delta) < deadband_mm:
-        why = (f"The implied change is {delta:+.4f} mm, smaller than is worth "
-               f"acting on.")
-        return Advice(
-            status="on_target",
-            headline=(f"Leave the grind at {current_mm:.3f} mm"
-                      if current_mm is not None else "Leave it where it is"),
-            detail=(
-                f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a "
-                f"target of {target_flow:.2f} g/s "
-                f"({_window_text(low, high)}). {why}"
-            ),
-            delta_mm=0.0, current_mm=current_mm, suggested_mm=current_mm,
-            observed_flow=round(observed_flow, 3), target_flow=round(target_flow, 3),
-            observed_time_s=round(observed_time, 1), target_time_s=aim_time,
-            time_min_s=low, time_max_s=high, target_yield_g=round(target_yield, 1),
-            sensitivity=round(slope, 3), shots_used=len(at_setting), caveats=caveats,
-        )
+        return leave(f"{lead} {reasoning} The implied change is {delta:+.4f} mm, "
+                     f"smaller than is worth acting on.", slope)
 
     implied = delta
-    clamped = abs(delta) > max_step_mm
-    if clamped:
-        caveats.append(
-            f"Implied change is {delta:+.4f} mm; clamped to {max_step_mm:.3f} mm. "
-            "Move in stages and re-check rather than all at once."
-        )
-        delta = max_step_mm if delta > 0 else -max_step_mm
-
-    # Onto the dial. The deadband above is at least one dial step by default, so
-    # this only rounds the size of a move, never cancels one; a caller with a
-    # smaller deadband can still land on zero, and that is "leave it".
-    delta = dial_move(current_mm, delta, max_step_mm)
+    delta = dial_move(current_mm, delta)
     if delta == 0:
-        return Advice(
-            status="on_target",
-            headline=(f"Leave the grind at {current_mm:.3f} mm"
-                      if current_mm is not None else "Leave it where it is"),
-            detail=(
-                f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a "
-                f"target of {target_flow:.2f} g/s ({_window_text(low, high)}). "
-                f"The implied change is {implied:+.4f} mm, less than one "
-                f"{GRIND_STEP_MM:.3f} mm step on the grinder's dial."
-            ),
-            delta_mm=0.0, current_mm=current_mm, suggested_mm=current_mm,
-            observed_flow=round(observed_flow, 3), target_flow=round(target_flow, 3),
-            observed_time_s=round(observed_time, 1), target_time_s=aim_time,
-            time_min_s=low, time_max_s=high, target_yield_g=round(target_yield, 1),
-            sensitivity=round(slope, 3), shots_used=len(at_setting), caveats=caveats,
-        )
-    if clamped or abs(implied - delta) < 1e-6:
-        closes = f"{delta:+.3f} mm should close the gap."
-    else:
-        closes = (f"about {implied:+.4f} mm would close the gap, and {delta:+.3f} mm "
-                  f"is the nearest the dial can do in its {GRIND_STEP_MM:.3f} mm steps.")
+        return leave(f"{lead} {reasoning} That is less than one {GRIND_STEP_MM:.3f} mm "
+                     f"step on the grinder's dial.", slope)
     direction = "coarser" if delta > 0 else "finer"
+    if abs(implied - delta) > 1e-6:
+        reasoning += (f" The nearest setting on the dial is {current_mm + delta:.3f} mm."
+                      if current_mm is not None else
+                      f" The dial moves in {GRIND_STEP_MM:.3f} mm steps, so "
+                      f"{delta:+.3f} mm is the nearest move it can make.")
 
     return Advice(
         status="ok",
@@ -555,12 +624,7 @@ def advise(samples: list[Sample], target_ratio: float = 2.0,
             if current_mm is not None
             else f"Go {direction} by {abs(delta):.3f} mm"
         ),
-        detail=(
-            f"Flow is {observed_flow:.2f} g/s ({observed_time:.0f} s) against a target "
-            f"of {target_flow:.2f} g/s ({_window_text(low, high)}). On {n_used} shots with "
-            f"a recorded setting, this grinder moves about {slope:.2f} g/s per mm, so "
-            f"{closes}"
-        ),
+        detail=f"{lead} {reasoning}",
         delta_mm=round(delta, 4),
         suggested_mm=None if current_mm is None else round(current_mm + delta, 4),
         current_mm=current_mm,
