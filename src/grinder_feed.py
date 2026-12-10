@@ -46,6 +46,15 @@ MACHINE_PK = "machine"
 HISTORY_DAYS = 60
 RECENT_GRINDS_SHOWN = 12
 BRIDGE_STALE_AFTER_S = 30 * 60
+# Hard cap on how many grind rows the collector will pull into memory for a
+# single build. The /api/device route can only cap grinds per request; nothing
+# on the write side limits the total number of rows in the 60-day window, so a
+# stolen bridge certificate could otherwise drive Store.since() past this
+# Lambda's 512 MB and crash dashboard publishing. At 1.5 KB of Python heap per
+# grind plus plain()'s copy, 20 000 rows stays well under the limit and still
+# covers years of normal use (at most a few thousand grinds per 60-day window
+# on the reference unit).
+MAX_GRINDS_IN_WINDOW = 20_000
 
 
 def feature_enabled() -> bool:
@@ -103,18 +112,44 @@ class Store:
         items = page.get("Items", [])
         return plain(items[0]) if items else None
 
-    def since(self, prefix: str, since_key: str) -> list[dict]:
-        """All items under a prefix from since_key onward, oldest first, paginated."""
+    def since(self, prefix: str, since_key: str,
+              limit: int | None = None) -> list[dict]:
+        """All items under a prefix from since_key onward, oldest first, paginated.
+
+        When ``limit`` is set, at most that many items are returned. The newest
+        rows are kept (ScanIndexForward=False scanning backwards from the top of
+        the range) and the returned list is still oldest-first so callers see
+        the same shape as an unbounded read. This is the only backstop the
+        collector has against a bridge that writes an unbounded number of grind
+        rows: without it, a flooded partition would be fully materialised in
+        memory on every run, which is exactly what the public dashboard's
+        updater Lambda cannot survive.
+        """
         from boto3.dynamodb.conditions import Key  # noqa: PLC0415
 
         cond = Key("pk").eq(self.pk) & Key("sk").between(since_key, f"{prefix}~")
-        items, kwargs = [], {"KeyConditionExpression": cond}
+        items: list = []
+        kwargs: dict = {"KeyConditionExpression": cond}
+        if limit is not None:
+            # Walk newest-first and stop once the cap is reached. DynamoDB's
+            # Limit is a per-page bound, not a total, so we also enforce it in
+            # the paging loop.
+            kwargs["ScanIndexForward"] = False
+            kwargs["Limit"] = limit
         while True:
             page = self.table.query(**kwargs)
             items.extend(page.get("Items", []))
+            if limit is not None and len(items) >= limit:
+                items = items[:limit]
+                break
             if "LastEvaluatedKey" not in page:
-                return [plain(i) for i in items]
+                break
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        if limit is not None:
+            # Newest-first results need to be reversed so the return contract
+            # (oldest first) is preserved for every caller of since().
+            items.reverse()
+        return [plain(i) for i in items]
 
 
 def persist_shots(store, recent_shots: list[dict]) -> int:
@@ -148,7 +183,11 @@ def load(store, shot_store, now: float, machine_store=None) -> dict:
         # From the collector's own partition: see MACHINE_PK.
         "scale_cache": machine_store.get("scale") if machine_store else None,
         "status": store.get("status"),
-        "grinds": store.since("grind#", f"grind#{since_ms:013d}"),
+        # Grind rows are bridge-written and have no server-side quota, so the
+        # read is capped here. The newest MAX_GRINDS_IN_WINDOW rows are
+        # returned in oldest-first order, which is what build_section expects.
+        "grinds": store.since("grind#", f"grind#{since_ms:013d}",
+                              limit=MAX_GRINDS_IN_WINDOW),
         "shots": shot_store.since("shot#", shot_key(since_ms)),
     }
 
@@ -307,9 +346,13 @@ def build_section(state: dict, now: float) -> dict:
 
     grinds = sorted(state.get("grinds") or [], key=lambda g: g["observed_utc"])
     # Stamp the bag that was in the grinder at the time, so the page need not
-    # re-derive the timeline.
+    # re-derive the timeline. Build the bag timeline once and bisect into it,
+    # rather than re-sorting the bag list for every grind: at normal counts
+    # that is a wash, but it keeps the per-grind cost O(log bags) when a
+    # flooded grind partition drives the list into the tens of thousands.
+    bag_times, sorted_bags = advisor.build_bag_timeline(bags)
     for g in grinds:
-        bag = advisor.active_bag_at(bags, g["observed_utc"])
+        bag = advisor.active_bag_at_timeline(bag_times, sorted_bags, g["observed_utc"])
         if bag:
             g["bag"] = bag.get("id")
             g["days_off_roast"] = advisor.days_off_roast(bag, g["observed_utc"])
