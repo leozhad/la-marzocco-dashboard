@@ -547,6 +547,106 @@ class OriginTests(unittest.TestCase):
         self.assertEqual(body, {"error": "forbidden"})
 
 
+class SecretRotationTests(unittest.TestCase):
+    """A rotated owner token or origin-verify value must take effect in a warm
+    execution environment within the cache TTL, so a leaked old token cannot
+    keep working just because its container stays alive."""
+
+    def _load(self):
+        """Import log_api with a Secrets Manager stub whose returned values can
+        be rotated at test time, and let us step the monotonic clock."""
+        state = {"token": TOKEN, "origin": ORIGIN, "now": 1_000_000.0}
+        table = FakeTable()
+        fake_resource = mock.Mock()
+        fake_resource.Table.return_value = table
+        fake_secrets = mock.Mock()
+
+        def _get_secret_value(SecretId):  # noqa: N803
+            if SecretId == ORIGIN_SECRET_NAME:
+                return {"SecretString": state["origin"]}
+            return {"SecretString": json.dumps({"token": state["token"]})}
+
+        fake_secrets.get_secret_value.side_effect = _get_secret_value
+        fake_boto3 = mock.Mock()
+        fake_boto3.resource.return_value = fake_resource
+        fake_boto3.client.return_value = fake_secrets
+        env = {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s",
+               "ORIGIN_VERIFY_SECRET_NAME": ORIGIN_SECRET_NAME}
+        with mock.patch.dict(sys.modules, {"boto3": fake_boto3}), \
+             mock.patch.dict(os.environ, env):
+            sys.modules.pop("log_api", None)
+            module = importlib.import_module("log_api")
+        module.time.monotonic = lambda: state["now"]  # type: ignore[attr-defined]
+        return module, table, state, fake_secrets
+
+    def test_rotated_owner_token_is_rejected_after_ttl(self):
+        """Finding's attack: warm the cache with the OLD owner token through a
+        legitimate GET, rotate the secret in Secrets Manager, let the TTL
+        pass, and the OLD token must no longer authenticate - so no bag or
+        target write lands in the table."""
+        api, table, state, _ = self._load()
+
+        warm = api.handler(request("GET"))
+        self.assertEqual(warm["statusCode"], 200)
+
+        state["token"] = "NEW-owner-token-rotated"
+        state["now"] += 3600  # well past any reasonable cache TTL
+
+        post = api.handler(request("POST", {"targets": {"ratio": 6, "time_s": 5}}))
+        self.assertEqual(post["statusCode"], 401,
+                         "the rotated-away owner token still authenticates")
+        self.assertEqual(table.items, {},
+                         "the warm-cache bypass still wrote to the table")
+
+        get = api.handler(request("GET"))
+        self.assertEqual(get["statusCode"], 401)
+
+    def test_rotated_origin_verify_is_rejected_after_ttl(self):
+        """The same cache holds the origin-verify value, so rotating it must
+        also take effect within the TTL."""
+        api, table, state, _ = self._load()
+
+        self.assertEqual(api.handler(request("GET"))["statusCode"], 200)
+        state["origin"] = "NEW-origin-verify"
+        state["now"] += 3600
+
+        r = api.handler(request("GET"))  # still sending the OLD origin header
+        self.assertEqual(r["statusCode"], 403)
+        self.assertEqual(table.items, {})
+
+    def test_new_token_works_immediately_via_mismatch_refresh(self):
+        """Inside the TTL window, the first request from the real owner with
+        the NEW token must succeed: a mismatch invalidates the cache entry
+        and refetches once before rejecting."""
+        api, table, state, fake_secrets = self._load()
+
+        self.assertEqual(api.handler(request("GET"))["statusCode"], 200)
+        state["token"] = "NEW-owner-token-rotated"
+        # Deliberately do NOT advance the clock past the TTL.
+        r = api.handler(request("GET", token="NEW-owner-token-rotated"))
+        self.assertEqual(r["statusCode"], 200,
+                         "a rotation must be visible on the first good request")
+
+    def test_valid_owner_token_still_works(self):
+        """The normal path is unchanged: a correct current token authenticates
+        and a POST lands in the table."""
+        api, table, _, _ = self._load()
+        r = api.handler(request("POST", {"targets": {"ratio": 2, "time_s": 28}}))
+        self.assertEqual(r["statusCode"], 200)
+        self.assertIn(("espresso", "targets"), table.items)
+
+    def test_cache_is_not_refetched_within_ttl_for_steady_traffic(self):
+        """The TTL exists so warm containers do not storm Secrets Manager: a
+        matching token inside the TTL window must not trigger a refetch."""
+        api, _, _, fake_secrets = self._load()
+        self.assertEqual(api.handler(request("GET"))["statusCode"], 200)
+        before = fake_secrets.get_secret_value.call_count
+        for _ in range(5):
+            self.assertEqual(api.handler(request("GET"))["statusCode"], 200)
+        self.assertEqual(fake_secrets.get_secret_value.call_count, before,
+                         "secrets were refetched inside the TTL window")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

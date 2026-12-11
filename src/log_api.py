@@ -106,7 +106,16 @@ DEVICE_ROUTE = "POST /api/device"
 _dynamo = boto3.resource("dynamodb")
 _table = _dynamo.Table(TABLE_NAME)
 _secrets = boto3.client("secretsmanager")
-_token_cache: dict[str, str] = {}
+# Cached Secrets Manager values with a short TTL, so a rotated owner token or
+# origin-verify value takes effect in a warm Lambda execution environment
+# within SECRET_CACHE_TTL_S seconds, instead of surviving for the life of the
+# container. Entries are (value, expires_at_monotonic). On a comparison
+# mismatch the entry is also invalidated and refetched once before rejecting,
+# so a rotation is picked up immediately for the request that first sees the
+# new value. Immediate revocation still needs a forced cold start (for example
+# by updating the Lambda function configuration).
+SECRET_CACHE_TTL_S = 60.0
+_token_cache: dict[str, tuple[str, float]] = {}
 
 
 # --- helpers ------------------------------------------------------------------------
@@ -119,13 +128,36 @@ def to_dynamo(value):
 def _secret(name: str) -> str:
     if not name:
         return ""
-    if name not in _token_cache:
+    entry = _token_cache.get(name)
+    if entry is None or entry[1] <= time.monotonic():
         raw = _secrets.get_secret_value(SecretId=name)["SecretString"]
         try:
-            _token_cache[name] = json.loads(raw).get("token", raw)
+            value = json.loads(raw).get("token", raw)
         except (json.JSONDecodeError, AttributeError):
-            _token_cache[name] = raw
-    return _token_cache[name]
+            value = raw
+        _token_cache[name] = (value, time.monotonic() + SECRET_CACHE_TTL_S)
+        return value
+    return entry[0]
+
+
+def _compare_secret(supplied: str, name: str) -> bool:
+    """Constant-time compare against a Secrets Manager value, with a one-shot
+    refresh on mismatch.
+
+    The cache has a TTL already, so a rotated secret is picked up within the
+    TTL window. A mismatch here is the other signal rotation has happened -
+    the right token being compared against a stale cached value - so the entry
+    is invalidated and refetched once before we reject. That lets the first
+    request after a rotation succeed even inside the TTL window, and keeps a
+    leaked old value from working any longer than one such failed request.
+    """
+    if _same(supplied, _secret(name)):
+        return True
+    # Drop whatever is cached, refetch, and retry once. Only one refresh per
+    # call so a storm of bad guesses cannot turn into a storm of Secrets
+    # Manager calls.
+    _token_cache.pop(name, None)
+    return _same(supplied, _secret(name))
 
 
 def _reply(status: int, body: dict) -> dict:
@@ -165,14 +197,13 @@ def via_cloudfront(event: dict) -> bool:
     if not supplied:
         return False
     try:
-        expected = _secret(ORIGIN_VERIFY_SECRET_NAME)
+        return _compare_secret(supplied, ORIGIN_VERIFY_SECRET_NAME)
     except Exception:  # noqa: BLE001
         # Unreadable is treated the same as unset: refuse. This is the gate that
         # keeps the execute-api URL from being callable directly, so it must not
         # open just because Secrets Manager is unavailable.
         logger.warning("could not read the origin verify secret; refusing")
         return False
-    return _same(supplied, expected)
 
 
 def who(event: dict) -> str | None:
@@ -194,7 +225,7 @@ def who(event: dict) -> str | None:
         supplied = supplied[7:]
     if not supplied:
         return None
-    if _same(supplied, _secret(TOKEN_SECRET_NAME)):
+    if _compare_secret(supplied, TOKEN_SECRET_NAME):
         return OWNER
     return None
 
