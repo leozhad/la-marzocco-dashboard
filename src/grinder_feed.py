@@ -46,6 +46,13 @@ MACHINE_PK = "machine"
 HISTORY_DAYS = 60
 RECENT_GRINDS_SHOWN = 12
 BRIDGE_STALE_AFTER_S = 30 * 60
+# Hard cap on grind rows pulled into memory on every collector run. The feature
+# is a 60-day advisor for a single household's shots, so a few thousand is more
+# than any legitimate owner produces; a compromised bridge can write about 250
+# grinds/s under the stage throttle, which would otherwise read 1M+ items into
+# memory on every later run and kill the Lambda inside attach(). Capping the
+# load keeps attach() bounded regardless of what is stored.
+MAX_GRINDS_LOADED = 2000
 
 
 def feature_enabled() -> bool:
@@ -103,18 +110,40 @@ class Store:
         items = page.get("Items", [])
         return plain(items[0]) if items else None
 
-    def since(self, prefix: str, since_key: str) -> list[dict]:
-        """All items under a prefix from since_key onward, oldest first, paginated."""
+    def since(self, prefix: str, since_key: str, *, limit: int | None = None,
+              newest_first: bool = False) -> list[dict]:
+        """All items under a prefix from since_key onward, oldest first, paginated.
+
+        ``limit`` caps the total number of items returned across pages. Combined
+        with ``newest_first=True`` (which asks DynamoDB for the newest items by
+        sort key first) the caller gets at most ``limit`` of the most recent
+        items; the returned list is still oldest-first so downstream code is
+        unchanged. Without those options behaviour is as before.
+        """
         from boto3.dynamodb.conditions import Key  # noqa: PLC0415
 
         cond = Key("pk").eq(self.pk) & Key("sk").between(since_key, f"{prefix}~")
-        items, kwargs = [], {"KeyConditionExpression": cond}
+        kwargs: dict = {"KeyConditionExpression": cond}
+        if newest_first:
+            kwargs["ScanIndexForward"] = False
+        items: list = []
         while True:
+            remaining = None if limit is None else limit - len(items)
+            if remaining is not None:
+                if remaining <= 0:
+                    break
+                kwargs["Limit"] = remaining
             page = self.table.query(**kwargs)
             items.extend(page.get("Items", []))
+            if limit is not None and len(items) >= limit:
+                items = items[:limit]
+                break
             if "LastEvaluatedKey" not in page:
-                return [plain(i) for i in items]
+                break
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        if newest_first:
+            items.reverse()
+        return [plain(i) for i in items]
 
 
 def persist_shots(store, recent_shots: list[dict]) -> int:
@@ -141,6 +170,22 @@ def persist_shots(store, recent_shots: list[dict]) -> int:
 
 def load(store, shot_store, now: float, machine_store=None) -> dict:
     since_ms = int((now - HISTORY_DAYS * 86400) * 1000)
+    # Cap the grind load to the most recent MAX_GRINDS_LOADED. A compromised
+    # bridge can plant arbitrarily many rows inside the 60-day window; without
+    # this cap load() would read every one into memory (plus plain() copies)
+    # and the collector Lambda would OOM or time out inside attach().
+    # newest_first asks DynamoDB for the newest items first so we keep the most
+    # recent ones under the cap; .since() reverses so callers still get oldest
+    # first.
+    try:
+        grinds = store.since("grind#", f"grind#{since_ms:013d}",
+                             limit=MAX_GRINDS_LOADED, newest_first=True)
+    except TypeError:
+        # A test or alternate Store adapter without the new kwargs: fall back to
+        # the plain signature and keep behaviour.
+        grinds = store.since("grind#", f"grind#{since_ms:013d}")
+        if len(grinds) > MAX_GRINDS_LOADED:
+            grinds = grinds[-MAX_GRINDS_LOADED:]
     return {
         "bags": store.get("bags").get("bags", []),
         "targets": store.get("targets"),
@@ -148,7 +193,7 @@ def load(store, shot_store, now: float, machine_store=None) -> dict:
         # From the collector's own partition: see MACHINE_PK.
         "scale_cache": machine_store.get("scale") if machine_store else None,
         "status": store.get("status"),
-        "grinds": store.since("grind#", f"grind#{since_ms:013d}"),
+        "grinds": grinds,
         "shots": shot_store.since("shot#", shot_key(since_ms)),
     }
 

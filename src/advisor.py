@@ -57,6 +57,7 @@ These are the difference between advice and noise, and each is enforced below:
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import math
 import statistics
@@ -167,6 +168,12 @@ def join_shots(grinds, lm_shots, window_s: float = DEFAULT_MATCH_WINDOW_S,
     """
     grinds = sorted((g for g in grinds if g.get("type", "grind") == "grind"),
                     key=lambda g: g["observed_utc"])
+    # Pre-extract observed_utc so bisect can find the window boundaries in
+    # O(log n) per shot. Without this the per-shot list comprehension scanned
+    # every grind, which turned the inner loop into O(S*G) and let a bridge
+    # that planted a few hundred thousand grinds push build_section past the
+    # collector Lambda's 300 s timeout.
+    grind_times = [g["observed_utc"] for g in grinds]
     out: list[Sample] = []
     # A grind produces one drink, so it may not be claimed twice. Without this,
     # widening the window to tolerate observation skew would let two shots a
@@ -174,9 +181,12 @@ def join_shots(grinds, lm_shots, window_s: float = DEFAULT_MATCH_WINDOW_S,
     claimed: set[int] = set()
     for shot in sorted(lm_shots, key=lambda s: s["time"]):
         t = shot["time"] / 1000.0
-        candidates = [(i, g) for i, g in enumerate(grinds)
-                      if i not in claimed
-                      and -skew_s <= t - g["observed_utc"] <= window_s]
+        # Candidate grinds are those with observed_utc in [t - window_s, t + skew_s].
+        lo = bisect.bisect_left(grind_times, t - window_s)
+        hi = bisect.bisect_right(grind_times, t + skew_s)
+        if lo >= hi:
+            continue
+        candidates = [(i, grinds[i]) for i in range(lo, hi) if i not in claimed]
         if not candidates:
             continue
         # Nearest in time, not simply the latest. With a tolerance on both sides
