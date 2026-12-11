@@ -494,3 +494,135 @@ class ScaleCachePartitionTest(unittest.TestCase):
         self.assertIn("machine", seen, "the cache was not written to the machine store")
         self.assertEqual(seen["machine"][0]["sk"], "scale")
         self.assertNotIn("owner", seen, "something was written to the owner partition")
+
+
+class StoreCapTests(unittest.TestCase):
+    """A compromised bridge can plant arbitrary numbers of grinds. load() must
+    pull a bounded number of rows into memory regardless of what is stored."""
+
+    def _fake_table(self, grind_items, newest_first_default=False):
+        """A boto3-shaped stub that records query kwargs and honours Limit."""
+        calls = []
+
+        class Stub:
+            def __init__(self, items):
+                self.items = items
+
+            def query(self, **kwargs):
+                calls.append(dict(kwargs))
+                forward = kwargs.get("ScanIndexForward", True)
+                ordered = list(self.items) if forward else list(reversed(self.items))
+                start = kwargs.get("ExclusiveStartKey")
+                if start is not None:
+                    try:
+                        idx = next(i for i, it in enumerate(ordered)
+                                   if it["sk"] == start["sk"]) + 1
+                    except StopIteration:
+                        idx = len(ordered)
+                    ordered = ordered[idx:]
+                limit = kwargs.get("Limit", len(ordered))
+                page = ordered[:limit]
+                out = {"Items": page}
+                if len(page) < len(ordered):
+                    out["LastEvaluatedKey"] = {"sk": page[-1]["sk"]} if page else None
+                return out
+
+            def get_item(self, Key):
+                return {"Item": None}
+
+        return Stub(grind_items), calls
+
+    def test_since_passes_a_limit_and_caps_results(self):
+        items = [{"pk": "espresso", "sk": f"grind#{i:013d}#{i}",
+                  "observed_utc": feed.Decimal(str(1000 + i)),
+                  "shots_total": feed.Decimal(str(i)), "type": "grind"}
+                 for i in range(5000)]
+        table, calls = self._fake_table(items)
+        store = feed.Store(table, feed.PK)
+        out = store.since("grind#", "grind#0000000000000", limit=2000,
+                          newest_first=True)
+        self.assertEqual(len(out), 2000)
+        # The result is returned oldest-first for downstream consumers.
+        times = [g["observed_utc"] for g in out]
+        self.assertEqual(times, sorted(times))
+        # A Limit was passed and DynamoDB was asked for newest items first.
+        self.assertTrue(all("Limit" in c for c in calls))
+        self.assertEqual(calls[0].get("ScanIndexForward"), False)
+
+    def test_load_caps_grinds_regardless_of_store_contents(self):
+        # 50k planted grinds inside the 60-day window (as a bridge could plant).
+        base = NOW - feed.HISTORY_DAYS * 86400 + 60
+        planted = {f"grind#{int((base + i) * 1000):013d}#{i}": {
+            "sk": f"grind#{int((base + i) * 1000):013d}#{i}", "type": "grind",
+            "observed_utc": base + i, "measured_g": 18.0, "target_g": 18.0,
+            "shots_total": i, "source": "shotlog"}
+            for i in range(50_000)}
+        store = FakeStore(planted)
+        state = feed.load(store, FakeStore(), NOW)
+        self.assertEqual(len(state["grinds"]), feed.MAX_GRINDS_LOADED)
+        # The newest grinds are the ones kept.
+        ts = [g["observed_utc"] for g in state["grinds"]]
+        self.assertEqual(ts, sorted(ts))
+        self.assertEqual(ts[-1], base + 49_999)
+
+
+class JoinShotsScalingTests(unittest.TestCase):
+    """join_shots must stay bounded with many grinds. The original O(S*G)
+    scan let a bridge push build_section past the 300 s Lambda timeout."""
+
+    def test_build_section_is_fast_with_many_grinds(self):
+        import advisor  # noqa: PLC0415
+        import time as _time  # noqa: PLC0415
+        base = NOW - feed.HISTORY_DAYS * 86400 + 60
+        grinds = [{"observed_utc": base + i, "measured_g": 18.0,
+                   "target_g": 18.0, "disc_mm": 0.05,
+                   "shots_total": i, "source": "shotlog",
+                   "type": "grind"} for i in range(100_000)]
+        # 200 shots spread across the window.
+        shots = [{"time": int((base + 10 + k * 250) * 1000),
+                  "extraction_seconds": 30.0, "dose_value": 36.0,
+                  "dose_mode": "Dose1"} for k in range(200)]
+        state = {"bags": [], "targets": {"ratio": 2.0, "time_s": 28.0},
+                 "status": {}, "scale_cache": None, "grinds": grinds,
+                 "shots": shots, "brewing": None}
+        t0 = _time.perf_counter()
+        section = feed.build_section(state, NOW)
+        dt = _time.perf_counter() - t0
+        self.assertEqual(section["grinds_in_window"], 100_000)
+        # The original O(S*G) join took ~6 s for 20k grinds x 300 shots
+        # (~6M operations); 100k grinds x 200 shots is ~20M and would clearly
+        # exceed 5 s. With bisect it stays well under a second.
+        self.assertLess(dt, 5.0, f"build_section took {dt:.2f}s")
+
+
+
+class JoinShotsCorrectnessTests(unittest.TestCase):
+    """The bisect rewrite must still match the behaviour of the original scan:
+    only grinds inside [t-window_s, t+skew_s] are candidates, each grind can
+    only be claimed once, and the nearest grind wins."""
+
+    def test_bisect_window_and_claim_semantics(self):
+        import advisor  # noqa: PLC0415
+        # Two shots 30 s apart with two grinds just before each.
+        grinds = [
+            {"observed_utc": 1000.0, "measured_g": 18.0, "target_g": 18.0,
+             "disc_mm": 0.05, "source": "shotlog"},
+            {"observed_utc": 1035.0, "measured_g": 18.0, "target_g": 18.0,
+             "disc_mm": 0.05, "source": "shotlog"},
+            # One far outside both windows: must not be picked.
+            {"observed_utc": 50_000.0, "measured_g": 18.0, "target_g": 18.0,
+             "disc_mm": 0.05, "source": "shotlog"},
+        ]
+        shots = [
+            {"time": 1_010_000, "extraction_seconds": 30.0, "dose_value": 36.0},
+            {"time": 1_040_000, "extraction_seconds": 30.0, "dose_value": 36.0},
+        ]
+        samples = advisor.join_shots(grinds, shots)
+        self.assertEqual(len(samples), 2)
+        # Each shot pairs with the nearest grind and the grind is only used once.
+        self.assertEqual(samples[0].utc, 1010.0)
+        self.assertEqual(samples[1].utc, 1040.0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

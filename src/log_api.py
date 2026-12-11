@@ -86,6 +86,12 @@ ORIGIN_HEADER = "x-origin-verify"
 MAX_BODY_BYTES = 96 * 1024
 MAX_BAGS = 300
 MAX_GRINDS_PER_REQUEST = 50
+# A grind's observed_utc is the bridge's clock, which can drift from the
+# server's. A few minutes of forward skew is realistic (NTP outage, request
+# retry across a reboot); several hours is not and is how a compromised bridge
+# plants records that would otherwise be out of range, parking them near the
+# edge of the 60-day advisor window so they persist for weeks.
+MAX_GRIND_FUTURE_SKEW_S = 300
 
 PK = "espresso"
 BAG_STATES = ("on_deck", "active", "finished")
@@ -336,8 +342,12 @@ def clean_grind(raw: dict) -> dict:
     source = str(raw.get("source") or "")
     if source not in GRIND_SOURCES:
         raise ValueError(f"source must be one of {', '.join(GRIND_SOURCES)}")
+    observed_utc = _number(raw, "observed_utc",
+                           1_500_000_000,
+                           time.time() + MAX_GRIND_FUTURE_SKEW_S,
+                           optional=False)
     grind = {
-        "observed_utc": _epoch(raw, "observed_utc", optional=False),
+        "observed_utc": observed_utc,
         "source": source,
         "shots_total": _number(raw, "shots_total", 0, 10_000_000, integer=True,
                                optional=False),

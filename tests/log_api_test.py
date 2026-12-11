@@ -393,6 +393,20 @@ class GrindTests(unittest.TestCase):
     def test_booleans_are_not_numbers(self):
         self.assertEqual(self.post([dict(GRIND, recipe=True)])["statusCode"], 400)
 
+    def test_far_future_observed_utc_is_refused(self):
+        # Attack input: the bridge chooses an observed_utc hours or days ahead
+        # so the grind stays inside the 60-day collector window for weeks.
+        for far_future in (time.time() + 3600, time.time() + 86400,
+                           time.time() + 86400 * 30):
+            r = self.post([dict(GRIND, observed_utc=far_future)])
+            self.assertEqual(r["statusCode"], 400, far_future)
+        self.assertEqual(self.table.items, {})
+
+    def test_recent_observed_utc_is_accepted(self):
+        # Valid input: a grind reported shortly after it happened still writes.
+        r = self.post([dict(GRIND, observed_utc=time.time() - 60)])
+        self.assertEqual(r["statusCode"], 200)
+
 
 class StatusTests(unittest.TestCase):
     def setUp(self):
