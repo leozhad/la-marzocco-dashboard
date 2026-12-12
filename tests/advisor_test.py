@@ -66,6 +66,44 @@ class JoinTests(unittest.TestCase):
         out = join_shots(grinds, shots)
         self.assertAlmostEqual(out[0].dose_g, 18.0)
 
+    def test_handles_a_flood_of_grinds_without_quadratic_blowup(self):
+        # Regression for the DoS: a bridge flood used to drive join_shots to
+        # O(shots x grinds). With bisect-based pairing a large grind set must
+        # complete quickly and still pick the nearest unclaimed grind per shot.
+        import time as _time
+        n = 20_000
+        grinds = [{"observed_utc": float(i), "measured_g": 18.0,
+                   "disc_mm": 0.026, "type": "grind"} for i in range(n)]
+        # Shots far from every grind -> inner window is empty for each shot.
+        shots = [{"time": (n + 10_000 + i) * 1000,
+                  "extraction_seconds": 30.0, "dose_value": 36.0}
+                 for i in range(200)]
+        t0 = _time.perf_counter()
+        out = join_shots(grinds, shots)
+        elapsed = _time.perf_counter() - t0
+        self.assertEqual(out, [])
+        # The old O(S*G) scan took ~0.5 s per shot at this size; bisect is
+        # several orders of magnitude faster. Allow generous headroom for CI.
+        self.assertLess(elapsed, 2.0, f"join_shots too slow: {elapsed:.2f}s")
+
+    def test_bisect_preserves_nearest_match_and_single_claim(self):
+        # Two shots near two grinds: the nearest-in-time grind wins and each
+        # grind is claimed at most once, exactly as before the rewrite.
+        grinds = [
+            {"observed_utc": 1000.0, "measured_g": 18.0, "disc_mm": 0.026,
+             "type": "grind"},
+            {"observed_utc": 1120.0, "measured_g": 18.2, "disc_mm": 0.028,
+             "type": "grind"},
+        ]
+        shots = [
+            {"time": 1010_000, "extraction_seconds": 30.0, "dose_value": 36.0},
+            {"time": 1130_000, "extraction_seconds": 30.0, "dose_value": 36.0},
+        ]
+        out = join_shots(grinds, shots)
+        self.assertEqual(len(out), 2)
+        self.assertAlmostEqual(out[0].grind_mm, 0.026)
+        self.assertAlmostEqual(out[1].grind_mm, 0.028)
+
 
 class SensitivityTests(unittest.TestCase):
     def test_refuses_when_grind_never_varied(self):

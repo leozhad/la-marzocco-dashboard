@@ -57,6 +57,7 @@ These are the difference between advice and noise, and each is enforced below:
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import math
 import statistics
@@ -167,6 +168,13 @@ def join_shots(grinds, lm_shots, window_s: float = DEFAULT_MATCH_WINDOW_S,
     """
     grinds = sorted((g for g in grinds if g.get("type", "grind") == "grind"),
                     key=lambda g: g["observed_utc"])
+    # Index into `grinds` keyed by observed_utc, for a bisect-based window scan.
+    # The previous implementation built `candidates` by enumerating every grind
+    # for every shot, which was O(S*G) and let an attacker-written flood of
+    # grind rows stall the collector. Walking the time-sorted list with bisect
+    # makes pairing O((S+G) log G) while preserving the semantics: nearest match
+    # in [-skew_s, window_s], each grind claimed at most once.
+    grind_times = [g["observed_utc"] for g in grinds]
     out: list[Sample] = []
     # A grind produces one drink, so it may not be claimed twice. Without this,
     # widening the window to tolerate observation skew would let two shots a
@@ -174,15 +182,28 @@ def join_shots(grinds, lm_shots, window_s: float = DEFAULT_MATCH_WINDOW_S,
     claimed: set[int] = set()
     for shot in sorted(lm_shots, key=lambda s: s["time"]):
         t = shot["time"] / 1000.0
-        candidates = [(i, g) for i, g in enumerate(grinds)
-                      if i not in claimed
-                      and -skew_s <= t - g["observed_utc"] <= window_s]
-        if not candidates:
+        # Window on observed_utc: -skew_s <= t - g.observed_utc <= window_s
+        # <=> t - window_s <= g.observed_utc <= t + skew_s
+        lo = bisect.bisect_left(grind_times, t - window_s)
+        hi = bisect.bisect_right(grind_times, t + skew_s)
+        if lo >= hi:
             continue
-        # Nearest in time, not simply the latest. With a tolerance on both sides
-        # "latest" could reach past the shot and take the next drink's grind.
-        i, g = min(candidates, key=lambda pair: abs(t - pair[1]["observed_utc"]))
-        claimed.add(i)
+        # Pick the nearest-in-time grind that has not been claimed. Scan the
+        # window segment directly: with pairing being near one-to-one and the
+        # window narrow, this is effectively constant work per shot.
+        best_i = -1
+        best_delta = None
+        for i in range(lo, hi):
+            if i in claimed:
+                continue
+            delta = abs(t - grind_times[i])
+            if best_delta is None or delta < best_delta:
+                best_delta = delta
+                best_i = i
+        if best_i < 0:
+            continue
+        g = grinds[best_i]
+        claimed.add(best_i)
         dose = g.get("measured_g") or g.get("target_g")
         if not dose or not shot.get("extraction_seconds") or not shot.get("dose_value"):
             continue
