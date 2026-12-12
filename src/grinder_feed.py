@@ -46,6 +46,12 @@ MACHINE_PK = "machine"
 HISTORY_DAYS = 60
 RECENT_GRINDS_SHOWN = 12
 BRIDGE_STALE_AFTER_S = 30 * 60
+# Hard cap on grind rows the advisor loads per run. The advisor only needs
+# recent shots to work out the next suggestion, so loading the whole 60-day
+# window was never required; the cap bounds the Lambda's memory/CPU regardless
+# of how many items a compromised bridge writes, so a flood of attacker rows
+# cannot stall the collector and keep the public dashboard from publishing.
+MAX_GRINDS_LOADED = 5000
 
 
 def feature_enabled() -> bool:
@@ -103,18 +109,43 @@ class Store:
         items = page.get("Items", [])
         return plain(items[0]) if items else None
 
-    def since(self, prefix: str, since_key: str) -> list[dict]:
-        """All items under a prefix from since_key onward, oldest first, paginated."""
+    def since(self, prefix: str, since_key: str,
+              limit: int | None = None, newest_first: bool = False) -> list[dict]:
+        """All items under a prefix from since_key onward, oldest first, paginated.
+
+        ``limit`` caps the total number of items returned (and stops pagination
+        once reached). ``newest_first`` queries DynamoDB in descending sort order
+        so the cap keeps the NEWEST rows rather than the oldest - what a caller
+        wants when a flood of attacker-written rows could otherwise push the
+        relevant recent history off the end. The returned list is always sorted
+        oldest-first, so callers see the same shape as before.
+        """
         from boto3.dynamodb.conditions import Key  # noqa: PLC0415
 
         cond = Key("pk").eq(self.pk) & Key("sk").between(since_key, f"{prefix}~")
-        items, kwargs = [], {"KeyConditionExpression": cond}
+        kwargs: dict = {"KeyConditionExpression": cond}
+        if newest_first:
+            kwargs["ScanIndexForward"] = False
+        items: list = []
         while True:
+            if limit is not None:
+                remaining = limit - len(items)
+                if remaining <= 0:
+                    break
+                kwargs["Limit"] = remaining
             page = self.table.query(**kwargs)
             items.extend(page.get("Items", []))
+            if limit is not None and len(items) >= limit:
+                items = items[:limit]
+                break
             if "LastEvaluatedKey" not in page:
-                return [plain(i) for i in items]
+                break
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        plained = [plain(i) for i in items]
+        if newest_first:
+            # Callers expect oldest-first regardless of how the query was ordered.
+            plained.reverse()
+        return plained
 
 
 def persist_shots(store, recent_shots: list[dict]) -> int:
@@ -148,7 +179,14 @@ def load(store, shot_store, now: float, machine_store=None) -> dict:
         # From the collector's own partition: see MACHINE_PK.
         "scale_cache": machine_store.get("scale") if machine_store else None,
         "status": store.get("status"),
-        "grinds": store.since("grind#", f"grind#{since_ms:013d}"),
+        # Load only the newest MAX_GRINDS_LOADED grinds in the window. Without
+        # the cap a bridge principal flooding /api/device with unique grind rows
+        # (varying observed_utc/shots_total) would run the collector out of
+        # memory or past its timeout, and the Lambda runtime kill is uncatchable
+        # by attach()'s ``except Exception`` - so the publish step would never
+        # run and the whole public dashboard would stop updating.
+        "grinds": store.since("grind#", f"grind#{since_ms:013d}",
+                              limit=MAX_GRINDS_LOADED, newest_first=True),
         "shots": shot_store.since("shot#", shot_key(since_ms)),
     }
 

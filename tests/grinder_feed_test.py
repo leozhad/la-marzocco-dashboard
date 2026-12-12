@@ -36,8 +36,14 @@ class FakeStore:
         keys = sorted(k for k in self.items if k.startswith(prefix))
         return feed.plain(self.items[keys[-1]]) if keys else None
 
-    def since(self, prefix, since_key):
+    def since(self, prefix, since_key, limit=None, newest_first=False):
         keys = sorted(k for k in self.items if k.startswith(prefix) and k >= since_key)
+        if newest_first:
+            keys = list(reversed(keys))
+        if limit is not None:
+            keys = keys[:limit]
+        if newest_first:
+            keys = list(reversed(keys))
         return [feed.plain(self.items[k]) for k in keys]
 
 
@@ -118,6 +124,91 @@ class SafetyTests(unittest.TestCase):
         with flag("true"):
             out = feed.attach(data, store=FakeStore(), shot_store=FakeStore(), now=NOW)
         self.assertEqual(out["machine_info"], {"name": "Espresso Replicator"})
+
+
+class StoreSinceTests(unittest.TestCase):
+    """Store.since must cap grind loads so a bridge flood cannot stall the collector.
+
+    Before the fix, Store.since paginated every grind in the 60-day window into
+    memory. A compromised bridge could POST ~hundreds of thousands of unique
+    grind rows (varying observed_utc/shots_total) and drive the collector past
+    its 512 MB / 300 s Lambda budget. A Lambda OOM/timeout is not a Python
+    Exception, so attach()'s ``except Exception`` could not contain it and
+    upload_to_s3 never ran - the public dashboard stopped updating.
+    """
+
+    class FakeTable:
+        """Minimal boto3-shaped table driving Store.since's real pagination."""
+
+        def __init__(self, items):
+            self._items = items  # already Decimal-shaped
+            self.queries = []
+
+        def query(self, **kw):
+            self.queries.append(kw)
+            start = kw.get("ExclusiveStartKey", {}).get("_i", 0)
+            page_size = kw.get("Limit", 1000)
+            descending = kw.get("ScanIndexForward", True) is False
+            ordered = list(reversed(self._items)) if descending else list(self._items)
+            chunk = ordered[start:start + page_size]
+            out = {"Items": chunk}
+            nxt = start + len(chunk)
+            if nxt < len(ordered):
+                out["LastEvaluatedKey"] = {"_i": nxt}
+            return out
+
+        def get_item(self, Key=None, **kw):
+            return {"Item": {}}
+
+    def _grind_rows(self, n):
+        return [feed.to_dynamo({"pk": feed.PK, "sk": f"grind#{i:013d}#1",
+                                "observed_utc": float(i), "measured_g": 18.0})
+                for i in range(1, n + 1)]
+
+    def test_cap_is_enforced_and_newest_rows_are_kept(self):
+        # A flood of 100k rows must not be loaded in full; the cap keeps the
+        # newest MAX_GRINDS_LOADED and bounds the Lambda's work.
+        table = self.FakeTable(self._grind_rows(100_000))
+        store = feed.Store(table, feed.PK)
+        result = store.since("grind#", "grind#0000000000000",
+                             limit=feed.MAX_GRINDS_LOADED, newest_first=True)
+        self.assertEqual(len(result), feed.MAX_GRINDS_LOADED)
+        # Returned oldest-first, and all drawn from the NEWEST tail of the data.
+        observed = [r["observed_utc"] for r in result]
+        self.assertEqual(observed, sorted(observed))
+        self.assertEqual(observed[-1], 100_000.0)
+        self.assertEqual(observed[0], 100_000.0 - feed.MAX_GRINDS_LOADED + 1)
+        # And the query must have used ScanIndexForward=False and a Limit.
+        self.assertFalse(table.queries[0].get("ScanIndexForward", True))
+        self.assertIn("Limit", table.queries[0])
+
+    def test_default_behaviour_unchanged(self):
+        # Without limit/newest_first, Store.since behaves exactly as before:
+        # ascending, no cap.
+        table = self.FakeTable(self._grind_rows(7))
+        store = feed.Store(table, feed.PK)
+        result = store.since("grind#", "grind#0000000000000")
+        self.assertEqual([r["observed_utc"] for r in result],
+                         [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+        self.assertNotIn("Limit", table.queries[0])
+        self.assertNotIn("ScanIndexForward", table.queries[0])
+
+    def test_load_requests_only_the_newest_grinds(self):
+        # The collector's load() must pass the cap and newest-first flag so a
+        # grind flood cannot push the advisor past the Lambda budget.
+        calls = []
+
+        class RecordingStore(FakeStore):
+            def since(self, prefix, since_key, limit=None, newest_first=False):
+                calls.append({"prefix": prefix, "limit": limit,
+                              "newest_first": newest_first})
+                return super().since(prefix, since_key)
+
+        feed.load(RecordingStore(), FakeStore(), NOW,
+                  machine_store=FakeStore())
+        grind_call = next(c for c in calls if c["prefix"] == "grind#")
+        self.assertEqual(grind_call["limit"], feed.MAX_GRINDS_LOADED)
+        self.assertTrue(grind_call["newest_first"])
 
 
 class PersistTests(unittest.TestCase):
@@ -483,7 +574,7 @@ class ScaleCachePartitionTest(unittest.TestCase):
             def put(self, item):
                 seen.setdefault(self.name, []).append(item)
 
-            def since(self, prefix, since_key):
+            def since(self, prefix, since_key, limit=None, newest_first=False):
                 return []
 
         owner, shots, machine = Recorder("owner"), Recorder("shots"), Recorder("machine")
