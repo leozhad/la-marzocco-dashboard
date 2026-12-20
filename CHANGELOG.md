@@ -8,16 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Scan a bag label: an owner-only **Scan the label** button in the add-bag form opens the phone camera, shrinks the photo to 1568 px JPEG on the device, and posts it to the new `POST /api/scan` route. Claude Haiku 5.5 (`global.anthropic.claude-haiku-5-5`, stack parameter `BagScanModelId`) reads roaster, name, roast date and notes through a forced tool call. The reply is a draft held to the saved-bag limits (future or malformed dates dropped, overlong values flagged); it fills the form, marks unsure fields, and writes nothing until the owner saves. The photo is never stored or logged.
+- `EspressoScanRoute`, its own Lambda permission and a 1 request/s route throttle; the write API's role may invoke Haiku 5.5 through the global profile only.
+- `tests/bag_scan_test.py` (fake Bedrock client: happy path, best-by versus roast date, future dates, oversize images, scope and origin refusals, model errors, no photo in logs) and Node tests for photo scaling and applying a draft to the form.
 - Feed watchdog Lambda (`src/feed_watchdog.py`, `src/watchdog_email.py`): polls the published `/data.json` every 15 minutes and e-mails the owner via SES when the snapshot stalls for 30 minutes, reminds daily, and reports recovery. Alerts diagnose the collector log (known La Marzocco cloud errors, disabled schedule, publication faults) and fall back to a Bedrock explanation for unrecognised errors. House-styled HTML plus plain text; `{"test": "stale"}` sends a labelled sample.
 - CloudFormation parameters `AlertRecipient`, `AlertSender`, `AlertSenderDomain`, `WatchdogExplainModelId`; watchdog role, log group, schedule, and output in `cloudformation/main.yaml`.
 - Pipeline code-update step now refreshes every application function from the single deployment package.
 - `tests/feed_watchdog_test.py` covering alert transitions, diagnosis mapping, and e-mail rendering.
 
 ### Fixed
+- The feed watchdog explains unrecognised errors again. Its default model, the `us.` Claude Haiku 4.5 profile, is refused in this account, and the failure was swallowed. It now uses Claude Haiku 5.5 through `global.anthropic.claude-haiku-5-5`, sends no `temperature` (which Haiku 5.5 rejects), reads the first text block after the model's reasoning block, and allows 1024 output tokens so the answer is not cut off.
 - The dial-in advisor only suggests grind settings the E65S dial can be set to: even thousandths of a millimetre. The test probe is 0.006 mm instead of 0.005, moves are rounded to the nearest 0.002 mm step, and a move smaller than one step reads as "leave it".
 - The grind response is fitted within each coffee (each bag centred on its own mean) instead of pooling raw points across bags, which let one coffee's speed pass for a grind effect and flattened the fit from about 11 to 3 g/s per mm.
 
 ### Changed
+- The watchdog's Bedrock permission names one model through one global inference profile (the profile ARN, the regional model ARN and the region-less model ARN, the latter two conditioned on the profile), replacing every inference profile and every Anthropic model. `WatchdogExplainModelId` now only accepts a `global.anthropic.*` profile or empty, and empty removes the grant.
+- The write API's Lambda timeout is 20 s instead of 10 s, so a label scan (15 s Bedrock read timeout, no retry) answers before API Gateway's and CloudFront's 30 s limits.
 - No fixed 0.010 mm limit on a suggested move. When the current coffee has shots at settings either side of the target, the setting is read between them; otherwise the fitted response is followed as far as settings already measured plus one 0.006 mm test step, with a caveat when that stops it short.
 
 ### Documentation

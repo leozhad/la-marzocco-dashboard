@@ -50,6 +50,7 @@ class FakeTable:
 
 
 ORIGIN_SECRET_NAME = "o"
+SCAN_MODEL = "global.anthropic.claude-haiku-5-5"
 
 
 def load_module(origin=ORIGIN, origin_secret_raises=False):
@@ -77,7 +78,8 @@ def load_module(origin=ORIGIN, origin_secret_raises=False):
     # An empty name is what the template renders while the grinder feature flag
     # is off, so it has to behave like an unconfigured deploy: refuse.
     env = {"TABLE_NAME": "t", "TOKEN_SECRET_NAME": "s", "BRIDGE_TOKEN_SECRET_NAME": "b",
-           "ORIGIN_VERIFY_SECRET_NAME": ORIGIN_SECRET_NAME if origin else ""}
+           "ORIGIN_VERIFY_SECRET_NAME": ORIGIN_SECRET_NAME if origin else "",
+           "SCAN_MODEL_ID": SCAN_MODEL}
     with mock.patch.dict(sys.modules, {"boto3": fake_boto3}), \
          mock.patch.dict(os.environ, env):
         sys.modules.pop("log_api", None)

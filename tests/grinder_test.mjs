@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeBagAt, addBag, ago, bagForShot, daysOffRoast, newId, openBag, removeBag } from '../web/grinder.mjs';
+import {
+  activeBagAt, addBag, ago, applyDraft, bagForShot, daysOffRoast, newId, openBag, removeBag,
+  SCAN_FIELDS, scaledSize, scanNote,
+} from '../web/grinder.mjs';
 
 test('opening a bag finishes whichever was active', () => {
   const out = openBag([{ id: 'a', status: 'active', opened_utc: 1 }, { id: 'b', status: 'on_deck' }], 'b', 100);
@@ -79,4 +82,66 @@ test('ago reads naturally', () => {
 
 test('generated ids are unique', () => {
   assert.notEqual(newId(), newId());
+});
+
+/* ---- scan the label ------------------------------------------------------------ */
+
+test('a phone photo is drawn at 1568 px on its long side, aspect kept', () => {
+  assert.deepEqual(scaledSize(4032, 3024), { width: 1568, height: 1176 });
+  assert.deepEqual(scaledSize(3024, 4032), { width: 1176, height: 1568 });
+  assert.deepEqual(scaledSize(1568, 10), { width: 1568, height: 10 });
+});
+
+test('a photo already small enough is never enlarged', () => {
+  assert.deepEqual(scaledSize(800, 600), { width: 800, height: 600 });
+});
+
+test('a sliver of a photo keeps at least one pixel each way', () => {
+  assert.deepEqual(scaledSize(100000, 10), { width: 1568, height: 1 });
+});
+
+test('a photo with no size is refused rather than drawn', () => {
+  assert.throws(() => scaledSize(0, 100), /no size/);
+  assert.throws(() => scaledSize(NaN, 100), /no size/);
+});
+
+test('a draft fills every field, blank where the label said nothing', () => {
+  const { values, check } = applyDraft(
+    { name: ' Black Cat ', roaster: 'Intelligentsia', roast_date: '2026-12-14' }, []);
+  assert.deepEqual(values, { name: 'Black Cat', roaster: 'Intelligentsia', roast_date: '2026-12-14', notes: '' });
+  assert.deepEqual(check, []);
+});
+
+test('fields the reader was unsure of are marked, in form order', () => {
+  const { check } = applyDraft(
+    { name: 'Black Cat', roast_date: '2026-12-14', notes: 'cherry' }, ['notes', 'roaster', 'price']);
+  assert.deepEqual(check, ['roaster', 'notes']);
+});
+
+test('a missing name or roast date is always pointed out', () => {
+  const { values, check } = applyDraft({ roaster: 'Sey' }, []);
+  assert.equal(values.name, '');
+  assert.deepEqual(check, ['name', 'roast_date']);
+});
+
+test('a roast date the date input cannot hold is dropped and marked', () => {
+  const { values, check } = applyDraft({ name: 'x', roast_date: '12/14/26' }, []);
+  assert.equal(values.roast_date, '');
+  assert.deepEqual(check, ['roast_date']);
+});
+
+test('a missing or malformed reply still gives a usable, empty form', () => {
+  for (const [draft, unsure] of [[undefined, undefined], [null, 'notes'], [{ name: 5 }, {}]]) {
+    const { values, check } = applyDraft(draft, unsure);
+    assert.deepEqual(values, { name: '', roaster: '', roast_date: '', notes: '' });
+    assert.deepEqual(check, ['name', 'roast_date']);
+  }
+  assert.deepEqual(SCAN_FIELDS, ['name', 'roaster', 'roast_date', 'notes']);
+});
+
+test('the note names what to check, in plain words', () => {
+  assert.equal(scanNote([]), 'Read from the label. Look it over, then add it to the shelf.');
+  assert.equal(scanNote(['roast_date']), 'Read from the label. Check the roast date before saving.');
+  assert.equal(scanNote(['name', 'roaster', 'notes']),
+    'Read from the label. Check the name, the roaster and the notes before saving.');
 });

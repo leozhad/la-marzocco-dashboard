@@ -75,10 +75,29 @@ Parameters:
       permissions boundary pins, or alerts stop being delivered.
     Description: Verified SES domain identity the watchdog may send from (prerequisite, not created here)
 
+  # Claude Haiku 5.5 through its global cross-Region inference profile. The
+  # us.* Haiku 4.5 profile this replaced is refused in this account (AWS
+  # Marketplace AccessDenied), and the watchdog swallows that, so unknown errors
+  # had silently stopped being explained.
   WatchdogExplainModelId:
     Type: String
-    Default: us.anthropic.claude-haiku-4-5-20251001-v1:0
-    Description: Bedrock model that explains unrecognised collector errors; empty disables the call
+    Default: global.anthropic.claude-haiku-5-5
+    AllowedPattern: '^(global\.anthropic\.[a-z0-9][a-z0-9.:-]*)?$'
+    ConstraintDescription: >-
+      Empty, or a global.anthropic.* inference profile ID. No wildcards: the
+      watchdog's IAM policy is built from this value, and the foundation-model
+      ARNs it may invoke are derived from it by removing the 'global.' prefix.
+    Description: Global Bedrock inference profile that explains unrecognised collector errors; empty disables the call
+
+  BagScanModelId:
+    Type: String
+    Default: global.anthropic.claude-haiku-5-5
+    AllowedPattern: '^global\.anthropic\.[a-z0-9][a-z0-9.:-]*$'
+    ConstraintDescription: >-
+      A global.anthropic.* inference profile ID. No wildcards: the write API's
+      IAM policy is built from this value, and the foundation-model ARNs it may
+      invoke are derived from it by removing the 'global.' prefix.
+    Description: Global Bedrock inference profile that reads a photographed coffee bag label for the owner's add-bag form
 
   GrinderFeatureEnabled:
     Type: String
@@ -192,6 +211,9 @@ Conditions:
   # this is true: the API, its CloudFront route, and the origin secret. With it off
   # the site exposes nothing grinder-related at all.
   GrinderEnabled: !Equals [!Ref GrinderFeatureEnabled, 'true']
+  # An empty model ID switches the watchdog's explanations off, and with them
+  # its Bedrock permissions.
+  WatchdogExplains: !Not [!Equals [!Ref WatchdogExplainModelId, '']]
 
 Resources:
   # Random suffix for unique resource names
@@ -917,12 +939,34 @@ Resources:
                 Action:
                   - logs:FilterLogEvents
                 Resource: !GetAtt LambdaLogGroup.Arn
-              - Effect: Allow
-                Action:
-                  - bedrock:InvokeModel
-                Resource:
-                  - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*'
-                  - 'arn:aws:bedrock:*::foundation-model/anthropic.*'
+              # One model, through one global cross-Region inference profile.
+              # Bedrock authorises such a call three times: the profile in this
+              # region, the model in this region, and the region-less model ARN
+              # it routes to anywhere in the world. Both model grants are
+              # conditioned on the call arriving through this profile, so they
+              # cannot be used to invoke the model, or another one, directly.
+              # This replaced every inference profile and every Anthropic model.
+              - !If
+                - WatchdogExplains
+                - Effect: Allow
+                  Action: bedrock:InvokeModel
+                  Resource: !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${WatchdogExplainModelId}'
+                - !Ref AWS::NoValue
+              - !If
+                - WatchdogExplains
+                - Effect: Allow
+                  Action: bedrock:InvokeModel
+                  Resource:
+                    - !Sub
+                      - 'arn:aws:bedrock:${AWS::Region}::foundation-model/${Model}'
+                      - Model: !Select [1, !Split ['global.', !Ref WatchdogExplainModelId]]
+                    - !Sub
+                      - 'arn:aws:bedrock:::foundation-model/${Model}'
+                      - Model: !Select [1, !Split ['global.', !Ref WatchdogExplainModelId]]
+                  Condition:
+                    StringEquals:
+                      bedrock:InferenceProfileArn: !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${WatchdogExplainModelId}'
+                - !Ref AWS::NoValue
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -1081,6 +1125,25 @@ Resources:
                     - GrinderEnabled
                     - !Ref EspressoOriginVerifySecret
                     - !Ref AWS::NoValue
+              # The bag-label reader: one model through one global cross-Region
+              # inference profile, granted the same three ways as the
+              # watchdog's. Nothing reaches this code but the owner's token on
+              # POST /api/scan, so this grant cannot be exercised by the bridge.
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BagScanModelId}'
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub
+                    - 'arn:aws:bedrock:${AWS::Region}::foundation-model/${Model}'
+                    - Model: !Select [1, !Split ['global.', !Ref BagScanModelId]]
+                  - !Sub
+                    - 'arn:aws:bedrock:::foundation-model/${Model}'
+                    - Model: !Select [1, !Split ['global.', !Ref BagScanModelId]]
+                Condition:
+                  StringEquals:
+                    bedrock:InferenceProfileArn: !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BagScanModelId}'
 
   EspressoLogLogGroup:
     Type: AWS::Logs::LogGroup
@@ -1096,12 +1159,17 @@ Resources:
       Runtime: python3.12
       Handler: log_api.handler
       Role: !GetAtt EspressoLogFunctionRole.Arn
-      Timeout: 10
+      # Was 10. A label scan waits on Bedrock for up to 15 s (log_api's
+      # SCAN_READ_TIMEOUT_S, with no retry), and API Gateway and CloudFront
+      # both stop waiting at 30 s, so 20 s lets the function answer with its own
+      # error first. Saves and reads are unaffected and still take well under 1 s.
+      Timeout: 20
       MemorySize: 256
       Environment:
         Variables:
           TABLE_NAME: !Ref EspressoLogTable
           TOKEN_SECRET_NAME: !Ref EspressoLogToken
+          SCAN_MODEL_ID: !Ref BagScanModelId
           # The name of the secret holding the value, not the value. Empty while
           # the feature is off, and the function refuses every request when it
           # cannot read a value, so both states fail closed.
@@ -1224,6 +1292,19 @@ Resources:
       AuthorizationType: AWS_IAM
       Target: !Sub 'integrations/${EspressoLogIntegration}'
 
+  # The owner's label reader. Authorised exactly like /api/log - no API Gateway
+  # authoriser, then the origin secret and the owner token in the function - and
+  # reached the same way, same-origin through the /api/* behaviour. A route of
+  # its own so that its body cap, its throttle and its Lambda permission are
+  # stated separately from the table's.
+  EspressoScanRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: GrinderEnabled
+    Properties:
+      ApiId: !Ref EspressoLogApi
+      RouteKey: 'POST /api/scan'
+      Target: !Sub 'integrations/${EspressoLogIntegration}'
+
   EspressoLogAccessLogs:
     Type: AWS::Logs::LogGroup
     Condition: GrinderEnabled
@@ -1234,6 +1315,9 @@ Resources:
   EspressoLogStage:
     Type: AWS::ApiGatewayV2::Stage
     Condition: GrinderEnabled
+    # Route settings name a route key, and API Gateway refuses one for a route
+    # that does not exist yet.
+    DependsOn: EspressoScanRoute
     Properties:
       ApiId: !Ref EspressoLogApi
       StageName: $default
@@ -1242,6 +1326,13 @@ Resources:
         # A human pressing save. Anything beyond this is abuse or a loop.
         ThrottlingBurstLimit: 10
         ThrottlingRateLimit: 5
+      # Every scan is a paid model call, so this route gets a tighter limit
+      # than saving does. One photo a second is still faster than anyone takes
+      # them, and it caps what a leaked owner token could spend on Bedrock.
+      RouteSettings:
+        'POST /api/scan':
+          ThrottlingBurstLimit: 2
+          ThrottlingRateLimit: 1
       # One line per request. Carries no tokens or bodies, only the request shape.
       AccessLogSettings:
         DestinationArn: !GetAtt EspressoLogAccessLogs.Arn
@@ -1269,6 +1360,18 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${EspressoLogApi}/*/POST/api/device'
+
+  # The scan route's own permission, for the same reason the device route has
+  # one: each path that may invoke the function is named, so a route added later
+  # does not become reachable by matching a wildcard.
+  EspressoScanInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: GrinderEnabled
+    Properties:
+      FunctionName: !Ref EspressoLogFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${EspressoLogApi}/*/POST/api/scan'
 
   # Forward Authorization and the body through to the API, and never cache it.
   EspressoLogOriginPolicy:

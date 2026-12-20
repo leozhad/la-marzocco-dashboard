@@ -151,8 +151,17 @@ def explain_with_model(error_text):
         response = _bedrock.converse(
             modelId=EXPLAIN_MODEL_ID,
             messages=[{"role": "user", "content": [{"text": prompt}]}],
-            inferenceConfig={"maxTokens": 300, "temperature": 0.2})
-        text = response["output"]["message"]["content"][0]["text"].strip()
+            # No temperature: Claude Haiku 5.5 rejects the parameter outright
+            # ("temperature is deprecated for this model"), which this function
+            # would swallow, silently turning every explanation off.
+            # Room for Haiku 5.5's own reasoning as well as the answer. It
+            # reasons before replying and that counts against maxTokens: at the
+            # old 300 the JSON was cut off mid-sentence, so nothing parsed.
+            inferenceConfig={"maxTokens": 1024})
+        # The answer is the first text block. Haiku 5.5 puts a reasoningContent
+        # block ahead of it, so content[0] is no longer the reply.
+        blocks = response["output"]["message"]["content"]
+        text = next(block["text"] for block in blocks if "text" in block).strip()
         text = text[text.find("{"): text.rfind("}") + 1]
         parsed = json.loads(text)
         cause, fix = str(parsed.get("cause", "")).strip(), str(parsed.get("fix", "")).strip()

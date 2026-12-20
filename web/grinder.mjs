@@ -15,6 +15,18 @@
 
 const TOKEN_KEY = 'espresso.grinder.token';
 const API = '/api/log';
+/* The label reader. Owner-only like every write: same token, same origin. */
+const SCAN_API = '/api/scan';
+/* Claude reads images best at up to 1568 px on the long side, and anything
+ * bigger is only slower to send. Re-encoding through a canvas also turns an
+ * iPhone's HEIC photo into the JPEG the API accepts. */
+const SCAN_MAX_SIDE = 1568;
+/* log_api.MAX_SCAN_IMAGE_BYTES (2 MiB) as base64 characters. */
+const SCAN_MAX_BASE64 = 4 * Math.ceil((2 * 1024 * 1024) / 3);
+/* Past API Gateway's own 30 s, so the server's answer arrives first. */
+const SCAN_TIMEOUT_MS = 35000;
+export const SCAN_FIELDS = ['name', 'roaster', 'roast_date', 'notes'];
+const FIELD_LABELS = { name: 'the name', roaster: 'the roaster', roast_date: 'the roast date', notes: 'the notes' };
 const DEFAULT_TARGETS = { ratio: 2.0, time_s: 33, time_min_s: 30, time_max_s: 36 };
 
 const num = (v, digits = 2) => (Number.isFinite(v) ? v.toFixed(digits) : '—');
@@ -183,6 +195,43 @@ export function daysOffRoast(bag, now = Date.now() / 1000) {
   return Math.floor((now * 1000 - roasted) / 86400000);
 }
 
+/* The size a photo is drawn at before upload: the long side capped at maxSide,
+ * the aspect kept, and never enlarged. */
+export function scaledSize(width, height, maxSide = SCAN_MAX_SIDE) {
+  if (!(width > 0 && height > 0)) throw new Error('That photo has no size.');
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+/* What a scan puts in the add-bag form, and which fields to point out.
+ *
+ * Every field is set, blank where the label said nothing, because a scan is a
+ * reading of one bag: leaving the previous bag's notes in place would quietly
+ * attach them to this one. The fields to check are the ones the reader was
+ * unsure of, plus a missing name or roast date, which are the two a bag is
+ * worth logging for. */
+export function applyDraft(draft, unsure) {
+  const values = {};
+  for (const field of SCAN_FIELDS) {
+    const value = draft?.[field];
+    values[field] = typeof value === 'string' ? value.trim() : '';
+  }
+  /* A date input silently drops anything else, so drop it here and say so. */
+  if (values.roast_date && !/^\d{4}-\d{2}-\d{2}$/.test(values.roast_date)) values.roast_date = '';
+  const flagged = new Set((Array.isArray(unsure) ? unsure : []).filter(f => SCAN_FIELDS.includes(f)));
+  if (!values.name) flagged.add('name');
+  if (!values.roast_date) flagged.add('roast_date');
+  return { values, check: SCAN_FIELDS.filter(f => flagged.has(f)) };
+}
+
+export function scanNote(check) {
+  if (!check?.length) return 'Read from the label. Look it over, then add it to the shelf.';
+  const names = check.map(f => FIELD_LABELS[f] || f);
+  const list = names.length === 1 ? names[0]
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `Read from the label. Check ${list} before saving.`;
+}
+
 export function ago(utc, now = Date.now() / 1000) {
   if (!Number.isFinite(utc)) return 'never';
   const s = Math.max(0, now - utc);
@@ -197,21 +246,62 @@ export function ago(utc, now = Date.now() / 1000) {
 const readToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } };
 const writeToken = t => { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } };
 
-async function api(method, body) {
+async function api(method, body, { path = API, timeoutMs } = {}) {
   const token = readToken();
   if (!token) return { ok: false, status: 401, data: null };
+  const abort = timeoutMs ? new AbortController() : null;
+  const timer = abort ? setTimeout(() => abort.abort(), timeoutMs) : null;
   try {
-    const response = await fetch(API, {
+    const response = await fetch(path, {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
+      signal: abort?.signal,
     });
     let data = null;
     try { data = await response.json(); } catch { /* empty body */ }
     return { ok: response.ok, status: response.status, data };
   } catch {
     return { ok: false, status: 0, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const scanError = r => (r.status === 0
+  ? 'The label could not be read in time. Fill the fields in yourself, or try again.'
+  : r.status === 401 ? 'Your access token was not accepted. Unlock again.'
+    : r.status === 413 ? 'That photo is too large to send. Try again a little further away.'
+      : r.data?.error ? `Could not scan: ${r.data.error}. You can still fill the fields in yourself.`
+        : `Could not scan (error ${r.status}). You can still fill the fields in yourself.`);
+
+/* Draw the photo at upload size and return it as base64 JPEG, no data: prefix.
+ * Decoded through an <img>, which applies the camera's EXIF rotation, so a
+ * portrait photo of a bag arrives upright. */
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  const canvas = document.createElement('canvas');
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const { width, height } = scaledSize(img.naturalWidth, img.naturalHeight);
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+    for (const quality of [0.85, 0.7, 0.55]) {
+      const data = canvas.toDataURL('image/jpeg', quality);
+      if (!data.startsWith('data:image/jpeg')) break;
+      const base64 = data.slice(data.indexOf(',') + 1);
+      if (base64.length <= SCAN_MAX_BASE64) return base64;
+    }
+    throw new Error('photo too large');
+  } finally {
+    URL.revokeObjectURL(url);
+    /* iOS keeps canvas memory until the canvas is shrunk. */
+    canvas.width = 0;
+    canvas.height = 0;
   }
 }
 
@@ -462,8 +552,76 @@ export function initGrinder(root, getData, { onChange = () => {} } = {}) {
     const f = event.target.elements;
     const fields = { name: f.name.value, roaster: f.roaster.value, roast_date: f.roast_date.value, notes: f.notes.value };
     await mutateBags(bags => addBag(bags, fields), `Added ${fields.name.trim()} to the shelf.`);
-    if (root.querySelector('#bag-note').textContent.startsWith('Added')) event.target.reset();
+    if (root.querySelector('#bag-note').textContent.startsWith('Added')) {
+      event.target.reset();
+      markForCheck([]);
+      note('#scan-note', SCAN_HINT);
+    }
   });
+
+  /* Scan the label. The reading only fills the form: nothing is saved until the
+   * owner presses Add, through exactly the path above. Any failure leaves the
+   * form as it was and usable by hand. */
+  const bagForm = root.querySelector('#bag-form');
+  const scanButton = root.querySelector('#scan-bag');
+  const photo = root.querySelector('#scan-photo');
+  const SCAN_HINT = root.querySelector('#scan-note')?.textContent || '';
+
+  function markForCheck(fields) {
+    for (const name of SCAN_FIELDS) {
+      const input = bagForm?.elements[name];
+      const label = input?.closest('label');
+      if (!label) continue;
+      const flag = fields.includes(name);
+      label.classList.toggle('needs-check', flag);
+      if (flag) input.setAttribute('aria-describedby', 'scan-note');
+      else input.removeAttribute('aria-describedby');
+    }
+  }
+
+  function setScanning(busy) {
+    scanButton.disabled = busy;
+    scanButton.setAttribute('aria-busy', String(busy));
+    scanButton.querySelector('span').textContent = busy ? 'Reading the label…' : 'Scan the label';
+  }
+
+  async function scanLabel(file) {
+    setScanning(true);
+    note('#scan-note', 'Reading the label…');
+    try {
+      let image;
+      try { image = await shrinkPhoto(file); } catch {
+        note('#scan-note', 'That photo could not be opened. Try another, or fill the fields in yourself.');
+        return;
+      }
+      const r = await api('POST', { image }, { path: SCAN_API, timeoutMs: SCAN_TIMEOUT_MS });
+      if (!r.ok) {
+        note('#scan-note', scanError(r));
+        if (r.status === 401) lock();
+        return;
+      }
+      const { values, check } = applyDraft(r.data?.draft, r.data?.unsure);
+      for (const [name, value] of Object.entries(values)) bagForm.elements[name].value = value;
+      markForCheck(check);
+      note('#scan-note', scanNote(check));
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  if (bagForm && scanButton && photo) {
+    /* Cleared first so choosing the same photo twice still fires change. */
+    scanButton.addEventListener('click', () => { photo.value = ''; photo.click(); });
+    photo.addEventListener('change', () => {
+      const file = photo.files?.[0];
+      if (file) scanLabel(file);
+    });
+    /* A mark means "the reader was unsure of this"; once edited, it is the
+     * owner's value and the mark has done its job. */
+    bagForm.addEventListener('input', event => {
+      event.target.closest('label')?.classList.remove('needs-check');
+    });
+  }
 
   root.querySelector('#target-form').addEventListener('submit', async event => {
     event.preventDefault();
