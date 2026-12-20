@@ -10,7 +10,7 @@ A personal dashboard for a connected Linea Mini: machine status, recent espresso
 - **Brew log:** lifetime shot and flush counters, seven-day activity in the machine's timezone, and up to five recent shots with duration, beverage yield, temperature target, and brew ratio.
 - **Shot replay:** click the modeled paddle or press **Play selected shot**. Follow the extraction in the exterior or **Look inside** view, including the controller and ESP32 connectivity gateway. Playback supports pause, reset, and 1×/2×/4× speed.
 - **Machine information:** boiler targets/readiness, power and cloud connection, scale connection/battery, brew-by-weight settings, standby settings, and firmware information when supplied by the cloud feed.
-- **Grinder and dial-in:** grind history from a Mahlkönig E65S GbW, paired with the shots it produced, and a suggested grind setting with the reasoning and caveats behind it. Suggestions are always a setting the dial can reach: even thousandths of a millimetre (0.026, 0.028, 0.030). A move is as big as the evidence says: read between two settings the current coffee has already been pulled at when their shots straddle the target, otherwise along the grind response fitted within each coffee, and never more than one 0.006 mm test step past settings that have been measured. Coffee bags and dial-in targets are owner-editable. See [Grinder integration](#grinder-integration).
+- **Grinder and dial-in:** grind history from a Mahlkönig E65S GbW, paired with the shots it produced, and a suggested grind setting with the reasoning and caveats behind it. Suggestions are always a setting the dial can reach: even thousandths of a millimetre (0.026, 0.028, 0.030). A move is as big as the evidence says: read between two settings the current coffee has already been pulled at when their shots straddle the target, otherwise along the grind response fitted within each coffee, and never more than one 0.006 mm test step past settings that have been measured. Coffee bags and dial-in targets are owner-editable, and a new bag can be filled in from a photo of its label, read by Claude Haiku 5.5, for the owner to check and save. See [Grinder integration](#grinder-integration).
 - **Mobile and Matrix mode:** responsive layouts, opt-in touch interaction with the 3D model, and an optional persistent Matrix background. Reduced-motion preferences are respected.
 
 The collector refreshes the snapshot **every five minutes**. An open browser checks for new JSON **every minute while visible**, preserves the selected shot and camera, and warns when readings are delayed. This is a read-only dashboard; its paddle and playback controls simulate a shot without operating the physical machine.
@@ -77,11 +77,19 @@ diagnosing a 403 as load: check the response body before you throttle anything.
 | No collector invocations | Schedule or Lambda disabled | Check the EventBridge rule |
 | Fetch of `/data.json` fails | Site not answering | Check CloudFront and the bucket |
 | Collector succeeded, snapshot still stale | Publication or CloudFront, not collection | Check the publisher's S3 writes and the `/data.json` cache behaviour |
-| Anything else | Explained by Bedrock (`WatchdogExplainModelId`, Claude Haiku) from the error text, with the raw error included | |
+| Anything else | Explained by Claude Haiku 5.5 on Bedrock (`WatchdogExplainModelId`, default `global.anthropic.claude-haiku-5-5`) from the error text, with the raw error included | |
 
 The "collector succeeded" row is the one worth knowing: it fires when collection works and
 publication does not, takes no Bedrock call, and reports the literal string `No error
 logged` because there is no error to quote.
+
+The explanation call is best-effort: if Bedrock fails, the e-mail falls back to the raw
+error and the log has a `model explanation unavailable` warning. The watchdog's role may
+invoke only the model named by `WatchdogExplainModelId`, through that global profile (the
+same three-ARN grant the scan route uses); an empty value turns both the call and the
+grant off. Haiku 5.5 rejects a `temperature` setting and returns a reasoning block before
+its answer, so the call sets neither and reads the first text block, with `maxTokens`
+1024 so the reasoning does not cut the answer off.
 
 The e-mail is HTML plus plain text in the dashboard's own palette (`src/watchdog_email.py`). `aws lambda invoke --function-name la-marzocco-dashboard-feed-watchdog --payload '{"test":"stale"}'` sends a labelled sample without changing state; add `"simulate_error": "<text>"` to exercise the diagnosis for an arbitrary error. Sending requires the `AlertSenderDomain` to be a verified SES identity in the stack's region (see the release guide); SES sandbox accounts must also verify the recipient.
 
@@ -180,6 +188,7 @@ makes `StringNotEquals` evaluate *true*, turning a restriction into a grant.
 | Route | Authorisation | Reached via | Caller |
 | --- | --- | --- | --- |
 | `GET /api/log`, `POST /api/log` | `NONE` at the API; the Lambda requires **two** things in order — CloudFront's `x-origin-verify` secret header, then the owner token | CloudFront | The browser |
+| `POST /api/scan` | Same as `/api/log`: origin secret, then the owner token, then the `scan` scope | CloudFront | The browser |
 | `POST /api/device` | `AWS_IAM` | execute-api **directly** | The bridge |
 
 The origin check runs *before* the token is looked at, and refuses if the secret is
@@ -218,9 +227,51 @@ writes after matching a route rather than taking from the caller, so arrival the
 proof the signature was already verified. The obvious objection — that some other
 principal could invoke the function directly with a hand-crafted `routeKey` — is closed
 by the function's resource policy, which admits only `apigateway.amazonaws.com` and
-conditions that on `ArnLike` against the two specific route ARNs. Authentication is not authorisation: the scope
+conditions that on `ArnLike` against the specific route ARNs, one permission per route. Authentication is not authorisation: the scope
 check still applies, and a fully authenticated device may write only `grinds` and
 `status`.
+
+#### Scanning a bag label
+
+The add-bag form has a **Scan the label** button, shown only once editing is unlocked.
+On a phone it opens the camera. The page draws the photo onto a canvas at no more than
+1568 px on the long side and re-encodes it as JPEG at quality 0.85, which also turns an
+iPhone's HEIC into JPEG, then posts `{"image": "<base64 JPEG>"}` to `POST /api/scan`.
+
+The Lambda (`scan_bag` in `src/log_api.py`) sends the image to Claude Haiku 5.5 through
+the global cross-Region inference profile `global.anthropic.claude-haiku-5-5`
+(stack parameter `BagScanModelId`) with a forced `record_bag` tool call: roaster, name,
+roast date, notes and the fields it is unsure of. The prompt gives today's date, says
+US labels write month/day, and says a best-by, use-by or packed date is never the roast
+date.
+
+The reading is treated as untrusted input. It is held to the same limits as a saved bag
+(name 80, roaster 60, notes 200 characters, a real ISO date that is not in the future),
+and a value that fails is dropped and flagged rather than trimmed. The reply is a
+**draft only**: the route writes nothing. The form is filled in, unsure fields are
+outlined with a "Check ... before saving" note, and the owner edits and saves through
+the ordinary `POST /api/log`. The photo is never stored or logged; the log line records
+timing, token counts and which fields were read.
+
+| Limit | Value | Why |
+| --- | --- | --- |
+| Decoded image | 2 MiB, JPEG only | Under Bedrock's 3.75 MB per image; a 1568 px photo is usually 0.3–0.8 MB |
+| Request body | ~2.7 MiB (base64 of the image cap) | Well under API Gateway's 10 MB and Lambda's 6 MB synchronous payload |
+| Bedrock read timeout | 15 s, no retry | Leaves room inside the function timeout |
+| Function timeout | 20 s | API Gateway and CloudFront both stop waiting at 30 s, so the function answers first |
+| Route throttle | 1 request/s, burst 2 | Every scan is a paid model call |
+
+A reading takes 1.3 to 1.9 s and uses about 1,300 to 3,000 input and 200 output tokens,
+roughly $0.0002 to $0.0004 a scan at the public list price of $0.10 per million input
+and $0.50 per million output tokens. Failures map to replies the form shows while
+staying usable: an undecodable photo is `422`, a busy model `503`, a timeout `504`, and
+anything else `502`.
+
+The function's role may invoke that one model and nothing else, granted three ways
+because a global profile is authorised three times: the inference profile ARN in
+`us-west-2`, the model ARN in `us-west-2`, and the region-less
+`arn:aws:bedrock:::foundation-model/anthropic.claude-haiku-5-5`. Both model grants are
+conditioned on `bedrock:InferenceProfileArn` naming the profile.
 
 #### Dial-in targets
 
@@ -297,9 +348,10 @@ That table is partitioned by writer rather than by convenience, so IAM can confi
 | `machine` | Machine state the collector observes — currently the scale's dose setting | The collector |
 
 The two callers of the write API have **disjoint** scopes, and that is the control
-rather than a detail of it: `SCOPES = {OWNER: {"bags", "targets"}, BRIDGE: {"grinds",
-"status"}}`. The owner's token cannot write a grind record, and the device cannot touch
-bags or targets, so neither credential can forge the other's data even though both write
+rather than a detail of it: `SCOPES = {OWNER: {"bags", "targets", "scan"}, BRIDGE: {"grinds",
+"status"}}`. `scan` is a capability, not a collection: it is checked on `POST /api/scan`
+and writes nothing. The owner's token cannot write a grind record, and the device cannot touch
+bags or targets or reach the label reader, so neither credential can forge the other's data even though both write
 to the same partition. A request reaching outside its scope is refused with 403 and
 logged, because the interesting case is the bridge trying to write targets — that means
 its credential was taken.
@@ -348,6 +400,8 @@ rather than carrying on, so it cannot be misread the same way.)
 The Python suite mocks cloud access. It covers statistics parsing, timezone grouping,
 rendering, publication order and failure handling, and — the parts the security sections
 above rest on — the write API's scopes and field validation (`log_api_test.py`), the
+label reader's authorisation, input caps and model-output limits against a fake Bedrock
+client (`bag_scan_test.py`), the
 device route's authorisation (`device_route_test.py`), the Roles Anywhere grants and the
 tag conditions that confine them (`device_identity_policy_test.py`), the permissions
 boundary's Lambda-origin exemption (`boundary_lambda_origin_test.py`), template parameter
@@ -356,8 +410,8 @@ constraints (`parameter_constraint_test.py`), the build artifact contract
 (`pipeline_deploy_test.py`). Shot/grind pairing and the dial-in suggestion are in
 `advisor_test.py` and `grinder_feed_test.py`.
 
-Node covers ratios, replay timing and paddle states, plus the bag lifecycle and
-attribution (`grinder_test.mjs`) and the target window, derived yield and target
+Node covers ratios, replay timing and paddle states, plus the bag lifecycle,
+attribution, photo scaling and how a scan fills the form (`grinder_test.mjs`) and the target window, derived yield and target
 provenance (`target_window_test.mjs`, `target_yield_test.mjs`, `target_note_test.mjs`). CodeBuild runs both suites before packaging.
 
 For visual changes, check desktop and mobile layouts, tab switching, paddle/playback interactions, cutaway/exploded views, and Matrix/reduced-motion behavior. In the browser console, `window.espressoDiagnostics()` reports data freshness, selected shot, model/replay state, and Matrix state.
@@ -368,10 +422,10 @@ For visual changes, check desktop and mobile layouts, tab switching, paddle/play
 | --- | --- |
 | `src/lambda_function.py` | Cloud collection, statistics adapter, rendering, S3 publication, invalidation |
 | `src/feed_watchdog.py`, `src/watchdog_email.py` | Snapshot freshness checks, alert state, error diagnosis, and the alert e-mail |
-| `src/log_api.py` | The write API: scopes, token and SigV4 route handling, field validation, DynamoDB writes |
+| `src/log_api.py` | The write API: scopes, token and SigV4 route handling, field validation, DynamoDB writes, and the bag-label reader (`scan_bag`) |
 | `src/grinder_feed.py` | Assembling the published grinder section, scale dose reading and its cache |
 | `src/advisor.py` | Pairing shots with grinds, fitting grinder sensitivity, and the dial-in suggestion |
-| `web/grinder.mjs` | Grinder tab: advice, grind history, bags, targets, owner unlock |
+| `web/grinder.mjs` | Grinder tab: advice, grind history, bags, label scanning, targets, owner unlock |
 | `scripts/owner-token.sh` | Fetches the owner token to the clipboard or the login keychain |
 | `web/index.html` | Jinja page shell and embedded initial snapshot |
 | `web/dashboard.js`, `web/dashboard.css` | Tabs, telemetry, brew log, refresh behavior, responsive layout |

@@ -74,6 +74,35 @@ class DiagnoseTest(unittest.TestCase):
         self.assertEqual("SomethingNew: boom", detail)
 
 
+class ExplainWithModelTest(unittest.TestCase):
+    """The reply shape Claude Haiku 5.5 actually returns through Converse."""
+
+    def _explain(self, content):
+        fake = mock.Mock()
+        fake.converse.return_value = {"output": {"message": {"content": content}}}
+        with mock.patch.object(wd, "EXPLAIN_MODEL_ID", "global.anthropic.claude-haiku-5-5"), \
+                mock.patch.object(wd, "_bedrock", fake):
+            result = wd.explain_with_model("status code 418: I am a teapot")
+        return result, fake.converse.call_args.kwargs
+
+    def test_a_reasoning_block_before_the_answer_is_skipped(self):
+        result, _ = self._explain([
+            {"reasoningContent": {"reasoningText": {"text": "", "signature": "x"}}},
+            {"text": '{"cause": "The API answered 418.", "fix": "Check pylamarzocco."}'}])
+        self.assertEqual(result, ("The API answered 418.", "Check pylamarzocco."))
+
+    def test_no_temperature_is_sent_and_there_is_room_to_reason(self):
+        # Haiku 5.5 rejects temperature outright, and its reasoning counts
+        # against maxTokens: at 300 the answer was cut off before it parsed.
+        _, call = self._explain([{"text": '{"cause": "a", "fix": "b"}'}])
+        self.assertNotIn("temperature", call["inferenceConfig"])
+        self.assertGreaterEqual(call["inferenceConfig"]["maxTokens"], 1024)
+
+    def test_a_reply_with_no_text_is_no_explanation(self):
+        result, _ = self._explain([{"reasoningContent": {"reasoningText": {"text": ""}}}])
+        self.assertIsNone(result)
+
+
 class FormatTest(unittest.TestCase):
     def test_age_formats(self):
         self.assertEqual("5 min", wd.format_age(timedelta(minutes=5)))

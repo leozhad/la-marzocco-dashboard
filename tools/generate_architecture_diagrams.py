@@ -317,6 +317,8 @@ def grinder():
     d.service("site", "Published", "Amazon S3", "data.json snapshot", "s3", "storage", 620, 1300)
     d.service("collector", "Advice", "AWS Lambda", "Collector + advisor", "lambda",
               "compute", 920, 1300)
+    d.service("bedrock", "Label reader", "Amazon Bedrock", "Claude Haiku 5.5", "bedrock",
+              "ai", 920, 860)
 
     d.edge("grinder-bridge", "grinder", "bridge", "read /logs,<br>then reset",
            (.5, 1, .5, 0), label_dx=66, label_dy=-30)
@@ -342,10 +344,12 @@ def grinder():
     d.edge("table-collector", "table", "collector", "read for publication",
            (1, .5, .5, 0), [(980, 1100)], label_pos=-.35, label_dy=-14)
     d.edge("collector-site", "collector", "site", "advice in data.json", (0, .5, 1, .5))
+    # Below the logfn-alarms leg (y 820) and clear of the cdn-apigw riser (x 520).
+    d.edge("logfn-bedrock", "logfn", "bedrock", "read a label", (1, .9, 0, .0667))
 
     d.text("scope-note", "<b>Disjoint scopes, not ranked ones.</b> The bridge may write "
            "<i>grinds</i> and <i>status</i>; the owner<br>may write <i>bags</i> and "
-           "<i>targets</i>. Neither set contains the other, so a stolen certificate<br>"
+           "<i>targets</i> and <i>scan</i> a label. Neither set contains the other, so a stolen certificate<br>"
            "cannot change a target and a leaked token cannot forge a grind. The function<br>"
            "tells them apart by requestContext.routeKey, which API Gateway writes after<br>"
            "matching a route rather than taking it from the caller.",
@@ -382,6 +386,9 @@ def grinder():
         ("Alert on write failures",
          "Alarms on the function's errors and the API's 5xx responses notify the owner's SNS topic, so a bridge that quietly stops being able to write gets noticed.",
          966, 636),
+        ("Read a bag label into a draft",
+         "The owner's photo goes through CloudFront to POST /api/scan, past the same origin secret and token. Claude Haiku 5.5 reads it; the reply is held to the saved-bag limits and only fills the form. Nothing is written and the photo is not kept.",
+         766, 882),
     ]
     for n, (title, desc, x, y) in enumerate(steps, 1):
         d.step(n, title, desc, x, y, 115 + (n - 1) * 128)

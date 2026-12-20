@@ -295,3 +295,17 @@ button.quiet{background:none;border:1px solid var(--line);border-radius:4px;min-
 .owner-bar{margin-top:22px;padding-top:18px;border-top:1px solid var(--line);display:grid;gap:12px}
 .owner-bar>button{justify-self:start}
 @media(max-width:700px){.grinder-meta{text-align:left}.bag-list li{align-items:flex-start;flex-direction:column}}
+/* Scan the label: an outlined button in the shelf's own accent, full width so it
+ * is an easy thumb target on a phone. The file input it opens stays in the page
+ * but out of sight; display:none would stop some mobile browsers opening it. */
+.scan-button{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:46px;background:none;border:1px solid var(--line);border-radius:4px;color:var(--accent);font-size:12px;padding:0 14px}
+.scan-button svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;flex-shrink:0}
+.scan-button:active{background:#e3b47e0c}
+.scan-button[aria-busy=true]{color:var(--muted);cursor:progress}
+.scan-button[aria-busy=true] svg{display:none}
+.scan-button[aria-busy=true]:before{content:"";width:15px;height:15px;border:1.5px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:scan-spin .8s linear infinite}
+@keyframes scan-spin{to{transform:rotate(360deg)}}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* A field the label reader was not sure of, until it is edited. */
+.grinder-form label.needs-check{color:var(--accent)}
+.grinder-form label.needs-check input{border-color:var(--accent)}
