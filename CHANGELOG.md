@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/feed_watchdog_test.py` covering alert transitions, diagnosis mapping, and e-mail rendering.
 
 ### Fixed
+- Bag scan keeps the origin out of the tasting notes and keeps a product line in the name. On the first real scan, a Black Cat Sugar Glider Espresso bag came back as "Sugar Glider Espresso" with "Ethiopia, Guatemala, Kenya, blend" in the notes. The `record_bag` tool now has an `origin` slot that is read and dropped, and the name and notes descriptions say what belongs in each.
 - The feed watchdog explains unrecognised errors again. Its default model, the `us.` Claude Haiku 4.5 profile, is refused in this account, and the failure was swallowed. It now uses Claude Haiku 5.5 through `global.anthropic.claude-haiku-5-5`, sends no `temperature` (which Haiku 5.5 rejects), reads the first text block after the model's reasoning block, and allows 1024 output tokens so the answer is not cut off.
 - The dial-in advisor only suggests grind settings the E65S dial can be set to: even thousandths of a millimetre. The test probe is 0.006 mm instead of 0.005, moves are rounded to the nearest 0.002 mm step, and a move smaller than one step reads as "leave it".
 - The grind response is fitted within each coffee (each bag centred on its own mean) instead of pooling raw points across bags, which let one coffee's speed pass for a grind effect and flattened the fit from about 11 to 3 g/s per mm.
