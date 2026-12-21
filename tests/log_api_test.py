@@ -221,8 +221,15 @@ class BagTests(unittest.TestCase):
         self.assertEqual(r["statusCode"], 200)
         self.assertNotIn("tracking_pixel", json.loads(r["body"])["bags"][0])
 
+    def test_origin_is_stored(self):
+        r = self.post([{"name": "Black Cat Sugar Glider Espresso",
+                        "origin": "Guatemala, Kenya, Ethiopia"}])
+        self.assertEqual(r["statusCode"], 200)
+        self.assertEqual(json.loads(r["body"])["bags"][0]["origin"], "Guatemala, Kenya, Ethiopia")
+
     def test_overlong_values_are_refused(self):
         self.assertEqual(self.post([{"name": "x" * 500}])["statusCode"], 400)
+        self.assertEqual(self.post([{"name": "x", "origin": "y" * 121}])["statusCode"], 400)
 
     def test_bad_status_is_refused(self):
         self.assertEqual(self.post([{"name": "x", "status": "drinking"}])["statusCode"], 400)
@@ -265,7 +272,8 @@ class BagTests(unittest.TestCase):
     def test_a_realistic_multi_year_bag_list_still_fits(self):
         # One bag a week for three years, with full metadata.
         bags = [{"name": f"Some Roaster Single Origin {i}", "roaster": "Some Roaster",
-                 "roast_date": "2026-11-05", "notes": "washed, floral, stone fruit"}
+                 "roast_date": "2026-11-05", "origin": "Ethiopia, Guji, washed",
+                 "notes": "washed, floral, stone fruit"}
                 for i in range(156)]
         r = self.post(bags)
         self.assertEqual(r["statusCode"], 200)

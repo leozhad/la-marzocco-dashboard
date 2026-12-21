@@ -142,7 +142,7 @@ MAX_SCAN_BODY_BYTES = 4 * ((MAX_SCAN_IMAGE_BYTES + 2) // 3) + 1024
 # timeout is 30 s too, so the model gets 15 s, with no retry, and the function's
 # 20 s timeout leaves room to answer with a real error before either fires.
 SCAN_READ_TIMEOUT_S = 15
-SCAN_FIELDS = ("name", "roaster", "roast_date", "notes")
+SCAN_FIELDS = ("name", "roaster", "roast_date", "origin", "notes")
 
 _dynamo = boto3.resource("dynamodb")
 _table = _dynamo.Table(TABLE_NAME)
@@ -302,6 +302,7 @@ def clean_bag(raw: dict) -> dict:
         "status": status,
         "roaster": _text(raw.get("roaster"), 60),
         "roast_date": roast_date,
+        "origin": _text(raw.get("origin"), 120),
         "notes": _text(raw.get("notes"), 200),
     }
     for key in ("acquired_utc", "opened_utc", "finished_utc"):
@@ -544,8 +545,11 @@ SCAN_TOOL = {"toolSpec": {
                                     "prints a product line or series apart from the name, such "
                                     "as Black Cat, put it first: 'Black Cat Sugar Glider "
                                     "Espresso'. The name is a blend name, or the origin with its "
-                                    "farm, washing station or lot. Not the roaster's name. Null "
-                                    "if not printed."},
+                                    "farm, washing station or lot, written as printed: a "
+                                    "country that is part of the printed name stays in the "
+                                    "name ('Black Cat Ethiopia Ayla Bombe') even though it also "
+                                    "goes in origin. Not the roaster's name. Null if not "
+                                    "printed."},
             "roast_date": {"type": ["string", "null"],
                            "description": "The date the coffee was ROASTED, as YYYY-MM-DD. Never "
                                           "a best-by, use-by, enjoy-by, packed or expiry date. "
@@ -557,16 +561,18 @@ SCAN_TOOL = {"toolSpec": {
                                      "Never the origin, region, blend countries, process, roast "
                                      "profile, weight, price or brewing advice: those go in "
                                      "origin or nowhere. Null if no tasting notes are printed."},
-            # A place for the origin, so it is not crammed into notes. Read
-            # and then dropped: the bag record has no origin field.
+            # Its own field, so the origin is kept without being crammed into notes.
             "origin": {"type": ["string", "null"],
-                       "description": "Where the coffee comes from: countries, region, farm, "
-                                      "and process, if printed. Null if not printed."},
+                       "description": "Where the coffee comes from, as a short comma-separated "
+                                      "list: the countries of a blend, or the country, region, "
+                                      "farm or washing station and process of a single origin, "
+                                      "such as 'Guatemala, Kenya, Ethiopia' or 'Ethiopia, Guji, "
+                                      "washed', at most 120 characters. Null if not printed."},
             "unsure": {"type": "array",
                        "items": {"type": "string", "enum": list(SCAN_FIELDS)},
                        "description": "Every field you could not read clearly or had to infer."},
         },
-        "required": ["roaster", "name", "roast_date", "notes", "unsure"],
+        "required": ["roaster", "name", "roast_date", "origin", "notes", "unsure"],
     }},
 }}
 
@@ -608,8 +614,8 @@ def clean_draft(raw, today: dt.date) -> tuple[dict, list[str]]:
 
     A value that breaks a limit is dropped and its field flagged rather than
     trimmed to fit, because a name cut at 80 characters is a wrong name that
-    looks right. Notes are the exception: they are a list, and a list cut at a
-    comma is still true as far as it goes, so they are shortened and flagged.
+    looks right. Origin and notes are the exception: they are lists, and a list cut
+    at a comma is still true as far as it goes, so they are shortened and flagged.
     """
     raw = raw if isinstance(raw, dict) else {}
     reported = raw.get("unsure")
@@ -628,14 +634,16 @@ def clean_draft(raw, today: dt.date) -> tuple[dict, list[str]]:
             continue
         draft[field] = value
 
-    notes = _label_text(raw.get("notes"))
-    if notes:
-        if len(notes) > 200:
-            cut = notes[:200]
-            notes = (cut.rsplit(",", 1)[0] if "," in cut else cut.rsplit(" ", 1)[0]).strip(" ,;:")
-            unsure.add("notes")
-        if notes:
-            draft["notes"] = notes
+    for field, limit in (("origin", 120), ("notes", 200)):
+        value = _label_text(raw.get(field))
+        if not value:
+            continue
+        if len(value) > limit:
+            cut = value[:limit]
+            value = (cut.rsplit(",", 1)[0] if "," in cut else cut.rsplit(" ", 1)[0]).strip(" ,;:")
+            unsure.add(field)
+        if value:
+            draft[field] = value
 
     roast_date = _label_text(raw.get("roast_date"))
     if roast_date:

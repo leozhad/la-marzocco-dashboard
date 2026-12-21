@@ -157,10 +157,11 @@
             <button type="button" id="scan-bag" class="scan-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3l1.6-2.5h6.8L17 8.5h3v10H4z"/><circle cx="12" cy="13" r="3.4"/></svg><span>Scan the label</span></button>
             <input id="scan-photo" class="visually-hidden" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
             <p id="scan-note" class="grinder-note" aria-live="polite">Photograph the bag and the fields below fill in for you to check.</p>
-            <label>Name <input name="name" type="text" required maxlength="80" placeholder="Sey Ethiopia Gelgelu"></label>
-            <label>Roaster <input name="roaster" type="text" maxlength="60" placeholder="Sey"></label>
+            <label>Name <input name="name" type="text" required maxlength="80" placeholder="e.g. Black Cat Classic Espresso"></label>
+            <label>Roaster <input name="roaster" type="text" maxlength="60" placeholder="e.g. Intelligentsia"></label>
             <label>Roast date <input name="roast_date" type="date"></label>
-            <label>Notes <input name="notes" type="text" maxlength="200" placeholder="washed, floral"></label>
+            <label>Origin <input name="origin" type="text" maxlength="120" placeholder="e.g. Guatemala, Kenya, Ethiopia"></label>
+            <label>Tasting notes <input name="notes" type="text" maxlength="200" placeholder="e.g. blood orange, dried fig, clove"></label>
             <button type="submit" class="action">Add to the shelf</button>
           </form>
 

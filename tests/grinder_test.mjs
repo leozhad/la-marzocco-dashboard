@@ -108,14 +108,15 @@ test('a photo with no size is refused rather than drawn', () => {
 test('a draft fills every field, blank where the label said nothing', () => {
   const { values, check } = applyDraft(
     { name: ' Black Cat ', roaster: 'Intelligentsia', roast_date: '2026-12-14' }, []);
-  assert.deepEqual(values, { name: 'Black Cat', roaster: 'Intelligentsia', roast_date: '2026-12-14', notes: '' });
+  assert.deepEqual(values, { name: 'Black Cat', roaster: 'Intelligentsia', roast_date: '2026-12-14',
+    origin: '', notes: '' });
   assert.deepEqual(check, []);
 });
 
 test('fields the reader was unsure of are marked, in form order', () => {
   const { check } = applyDraft(
-    { name: 'Black Cat', roast_date: '2026-12-14', notes: 'cherry' }, ['notes', 'roaster', 'price']);
-  assert.deepEqual(check, ['roaster', 'notes']);
+    { name: 'Black Cat', roast_date: '2026-12-14', notes: 'cherry' }, ['notes', 'origin', 'roaster', 'price']);
+  assert.deepEqual(check, ['roaster', 'origin', 'notes']);
 });
 
 test('a missing name or roast date is always pointed out', () => {
@@ -133,15 +134,29 @@ test('a roast date the date input cannot hold is dropped and marked', () => {
 test('a missing or malformed reply still gives a usable, empty form', () => {
   for (const [draft, unsure] of [[undefined, undefined], [null, 'notes'], [{ name: 5 }, {}]]) {
     const { values, check } = applyDraft(draft, unsure);
-    assert.deepEqual(values, { name: '', roaster: '', roast_date: '', notes: '' });
+    assert.deepEqual(values, { name: '', roaster: '', roast_date: '', origin: '', notes: '' });
     assert.deepEqual(check, ['name', 'roast_date']);
   }
-  assert.deepEqual(SCAN_FIELDS, ['name', 'roaster', 'roast_date', 'notes']);
+  assert.deepEqual(SCAN_FIELDS, ['name', 'roaster', 'roast_date', 'origin', 'notes']);
 });
 
 test('the note names what to check, in plain words', () => {
   assert.equal(scanNote([]), 'Read from the label. Look it over, then add it to the shelf.');
   assert.equal(scanNote(['roast_date']), 'Read from the label. Check the roast date before saving.');
   assert.equal(scanNote(['name', 'roaster', 'notes']),
-    'Read from the label. Check the name, the roaster and the notes before saving.');
+    'Read from the label. Check the name, the roaster and the tasting notes before saving.');
+  assert.equal(scanNote(['origin']), 'Read from the label. Check the origin before saving.');
+});
+
+test('a scanned origin lands in its own field, apart from the tasting notes', () => {
+  const { values } = applyDraft({ name: 'Black Cat Sugar Glider Espresso',
+    origin: ' Guatemala, Kenya, Ethiopia ', notes: 'blood orange, dried fig, clove' }, []);
+  assert.equal(values.origin, 'Guatemala, Kenya, Ethiopia');
+  assert.equal(values.notes, 'blood orange, dried fig, clove');
+});
+
+test('a bag keeps its origin when added', () => {
+  const [bag] = addBag([], { name: 'Black Cat Sugar Glider Espresso', origin: 'Guatemala, Kenya, Ethiopia' },
+    1794000000);
+  assert.equal(bag.origin, 'Guatemala, Kenya, Ethiopia');
 });
