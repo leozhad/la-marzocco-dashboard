@@ -25,8 +25,9 @@ const SCAN_MAX_SIDE = 1568;
 const SCAN_MAX_BASE64 = 4 * Math.ceil((2 * 1024 * 1024) / 3);
 /* Past API Gateway's own 30 s, so the server's answer arrives first. */
 const SCAN_TIMEOUT_MS = 35000;
-export const SCAN_FIELDS = ['name', 'roaster', 'roast_date', 'notes'];
-const FIELD_LABELS = { name: 'the name', roaster: 'the roaster', roast_date: 'the roast date', notes: 'the notes' };
+export const SCAN_FIELDS = ['name', 'roaster', 'roast_date', 'origin', 'notes'];
+const FIELD_LABELS = { name: 'the name', roaster: 'the roaster', roast_date: 'the roast date',
+  origin: 'the origin', notes: 'the tasting notes' };
 const DEFAULT_TARGETS = { ratio: 2.0, time_s: 33, time_min_s: 30, time_max_s: 36 };
 
 const num = (v, digits = 2) => (Number.isFinite(v) ? v.toFixed(digits) : '—');
@@ -403,6 +404,7 @@ function renderBags(root, actions) {
     current.append(el('strong', active.name), el('p', [active.roaster,
       active.roast_date ? `roasted ${active.roast_date}` : null,
       age === null ? null : `${age} day${age === 1 ? '' : 's'} off roast`].filter(Boolean).join(' · ')));
+    if (active.origin) current.append(el('p', active.origin));
     if (active.notes) current.append(el('p', active.notes));
   } else {
     current.textContent = 'Nothing marked as in the grinder.';
@@ -422,6 +424,7 @@ function renderBags(root, actions) {
     info.append(el('strong', bag.name), el('small', [bag.roaster,
       bag.roast_date ? `roasted ${bag.roast_date}` : 'no roast date',
       age === null ? null : `${age}d old`].filter(Boolean).join(' · ')));
+    if (bag.origin) info.append(el('small', bag.origin));
     li.append(info);
     if (state.owner) {
       const buttons = el('div', null, 'bag-actions');
@@ -550,7 +553,7 @@ export function initGrinder(root, getData, { onChange = () => {} } = {}) {
   root.querySelector('#bag-form').addEventListener('submit', async event => {
     event.preventDefault();
     const f = event.target.elements;
-    const fields = { name: f.name.value, roaster: f.roaster.value, roast_date: f.roast_date.value, notes: f.notes.value };
+    const fields = Object.fromEntries(SCAN_FIELDS.map(name => [name, f[name].value]));
     await mutateBags(bags => addBag(bags, fields), `Added ${fields.name.trim()} to the shelf.`);
     if (root.querySelector('#bag-note').textContent.startsWith('Added')) {
       event.target.reset();

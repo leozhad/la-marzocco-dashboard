@@ -28,8 +28,7 @@ GOOD = {"roaster": "Intelligentsia", "name": "Black Cat Classic Espresso",
         "roast_date": (TODAY - dt.timedelta(days=6)).isoformat(),
         "notes": "dark chocolate, molasses, cherry",
         "unsure": []}
-# The model also reports where the coffee is from, so it has somewhere to put
-# it other than the tasting notes. The bag record has no origin field.
+# Where the coffee is from: its own field, so it stays out of the tasting notes.
 ORIGIN = "Brazil, Colombia, Ethiopia blend"
 
 
@@ -98,14 +97,21 @@ class ScanHappyPathTests(unittest.TestCase):
         self.assertIn("month/day", prompt)
         self.assertIn("best by", prompt)
 
-    def test_the_origin_is_read_but_never_reaches_the_draft(self):
+    def test_the_origin_gets_its_own_field_apart_from_the_notes(self):
         # Leo's first real scan, 2026-12-21: "Ethiopia, Guatemala, Kenya, blend"
-        # landed in the tasting notes. The origin now has its own slot, which is
-        # dropped, so the notes keep only what the coffee tastes like.
+        # landed in the tasting notes. The origin now has its own field.
         api, _ = loaded(dict(GOOD, origin=ORIGIN))
         body = json.loads(scan(api)["body"])
-        self.assertNotIn("origin", body["draft"])
+        self.assertEqual(body["draft"]["origin"], ORIGIN)
         self.assertEqual(body["draft"]["notes"], "dark chocolate, molasses, cherry")
+
+    def test_an_overlong_origin_is_cut_at_a_comma_and_flagged(self):
+        api, _ = loaded()
+        origin = ", ".join(["Some Country"] * 20)
+        draft, unsure = api.clean_draft(dict(GOOD, origin=origin), TODAY)
+        self.assertLessEqual(len(draft["origin"]), 120)
+        self.assertTrue(draft["origin"].endswith("Some Country"))
+        self.assertIn("origin", unsure)
 
     def test_the_schema_keeps_tasting_notes_and_origin_apart(self):
         api, _ = loaded()
@@ -113,7 +119,7 @@ class ScanHappyPathTests(unittest.TestCase):
         self.assertIn("origin", props)
         self.assertIn("tasting notes only", props["notes"]["description"])
         self.assertIn("Never the origin", props["notes"]["description"])
-        self.assertNotIn("origin", api.SCAN_FIELDS)
+        self.assertIn("origin", api.SCAN_FIELDS)
 
     def test_a_product_line_printed_apart_is_part_of_the_name(self):
         # The same scan read "Sugar Glider Espresso" off a bag that also says
