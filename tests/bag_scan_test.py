@@ -26,8 +26,11 @@ SCAN = "POST /api/scan"
 
 GOOD = {"roaster": "Intelligentsia", "name": "Black Cat Classic Espresso",
         "roast_date": (TODAY - dt.timedelta(days=6)).isoformat(),
-        "notes": "Brazil, Colombia, Ethiopia blend, dark chocolate, molasses, cherry",
+        "notes": "dark chocolate, molasses, cherry",
         "unsure": []}
+# The model also reports where the coffee is from, so it has somewhere to put
+# it other than the tasting notes. The bag record has no origin field.
+ORIGIN = "Brazil, Colombia, Ethiopia blend"
 
 
 class FakeClientError(Exception):
@@ -94,6 +97,31 @@ class ScanHappyPathTests(unittest.TestCase):
         self.assertIn(f"Today is {TODAY.isoformat()}", prompt)
         self.assertIn("month/day", prompt)
         self.assertIn("best by", prompt)
+
+    def test_the_origin_is_read_but_never_reaches_the_draft(self):
+        # Leo's first real scan, 2026-12-21: "Ethiopia, Guatemala, Kenya, blend"
+        # landed in the tasting notes. The origin now has its own slot, which is
+        # dropped, so the notes keep only what the coffee tastes like.
+        api, _ = loaded(dict(GOOD, origin=ORIGIN))
+        body = json.loads(scan(api)["body"])
+        self.assertNotIn("origin", body["draft"])
+        self.assertEqual(body["draft"]["notes"], "dark chocolate, molasses, cherry")
+
+    def test_the_schema_keeps_tasting_notes_and_origin_apart(self):
+        api, _ = loaded()
+        props = api.SCAN_TOOL["toolSpec"]["inputSchema"]["json"]["properties"]
+        self.assertIn("origin", props)
+        self.assertIn("tasting notes only", props["notes"]["description"])
+        self.assertIn("Never the origin", props["notes"]["description"])
+        self.assertNotIn("origin", api.SCAN_FIELDS)
+
+    def test_a_product_line_printed_apart_is_part_of_the_name(self):
+        # The same scan read "Sugar Glider Espresso" off a bag that also says
+        # BLACK CAT; Leo corrected it to "Black Cat Sugar Glider Espresso".
+        api, _ = loaded()
+        props = api.SCAN_TOOL["toolSpec"]["inputSchema"]["json"]["properties"]
+        self.assertIn("Black Cat Sugar Glider Espresso", props["name"]["description"])
+        self.assertIn("part of the name", api.scan_prompt(TODAY))
 
     def test_the_model_s_doubts_are_passed_on_in_field_order(self):
         api, _ = loaded(dict(GOOD, unsure=["notes", "roast_date", "price", 7]))

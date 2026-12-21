@@ -241,9 +241,12 @@ iPhone's HEIC into JPEG, then posts `{"image": "<base64 JPEG>"}` to `POST /api/s
 The Lambda (`scan_bag` in `src/log_api.py`) sends the image to Claude Haiku 5.5 through
 the global cross-Region inference profile `global.anthropic.claude-haiku-5-5`
 (stack parameter `BagScanModelId`) with a forced `record_bag` tool call: roaster, name,
-roast date, notes and the fields it is unsure of. The prompt gives today's date, says
-US labels write month/day, and says a best-by, use-by or packed date is never the roast
-date.
+roast date, notes, origin and the fields it is unsure of. The prompt gives today's date,
+says US labels write month/day, and says a best-by, use-by or packed date is never the
+roast date. The name includes a product line printed apart from it (Black Cat Sugar
+Glider Espresso, not Sugar Glider Espresso). Notes are the tasting notes only; the origin
+has its own slot so it stays out of them, and is then dropped, because a bag has no
+origin field.
 
 The reading is treated as untrusted input. It is held to the same limits as a saved bag
 (name 80, roaster 60, notes 200 characters, a real ISO date that is not in the future),
